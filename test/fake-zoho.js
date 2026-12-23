@@ -12,11 +12,11 @@ export const FAKE_SETTINGS = {
 
 export function createFakeZoho({ delayMs = 0, firstTab = [], limitPerMinute = Infinity, now = Date.now } = {}) {
   const book = [{ name: 'Sheet1', grid: firstTab }];
-  let token = null;
+  const tokens = new Set();
   let issued = 0;
   const calls = new Map();
   const fake = {
-    down: false, loseNextWrite: false, expireToken() { token = null; }, calls: [], signIns: 0, refuseSignIns: false,
+    down: false, loseNextWrite: false, expireToken() { tokens.clear(); }, calls: [], signIns: 0, refuseSignIns: false,
     /** A tab as rows of text, without trailing empty rows. */
     tab(name) {
       const grid = book.find((t) => t.name === name)?.grid;
@@ -41,11 +41,12 @@ export function createFakeZoho({ delayMs = 0, firstTab = [], limitPerMinute = In
       fake.signIns++;
       if (!ok) return json({ error: 'invalid_client' });
       if (fake.refuseSignIns) return json({ error_description: 'You have made too many requests continuously. Please try again after some time.', error: 'Access Denied', status: 'failure' });
-      token = `token-${++issued}`;
+      const token = `token-${++issued}`;
+      tokens.add(token);
       return json({ access_token: token, api_domain: 'https://www.zohoapis.in', token_type: 'Bearer', expires_in: 3600 });
     }
     if (!url.startsWith(`${FAKE_SETTINGS.apiUrl}/`)) throw new Error(`unexpected URL ${url}`);
-    if (!token || headers.authorization !== `Zoho-oauthtoken ${token}`) return failure(2401, 'Authentication failure', 401);
+    if (!tokens.has(String(headers.authorization).replace('Zoho-oauthtoken ', ''))) return failure(2401, 'Authentication failure', 401);
 
     const { method } = params;
     fake.calls.push(method);

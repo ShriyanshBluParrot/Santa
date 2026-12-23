@@ -25,8 +25,9 @@ export function sheetIdFrom(text) {
  *   read   -> everything in the sheet, plus a version fingerprint
  *   commit -> saves changes, but only if the sheet still has that version
  *
- * Zoho has no way to lock a sheet, so this relies on the store sending one
- * request at a time, which is why only one copy of the server may run.
+ * Zoho has no way to lock a sheet, so several copies of the server can't take
+ * turns. They don't need to: the pairs never depend on timing (see draw.js),
+ * each person has their own row, and a commit writes only the rows it changed.
  * Zoho blocks a sheet for 5 minutes if it gets too many calls in a minute,
  * so calls are spaced out to stay under its published limits.
  */
@@ -169,24 +170,25 @@ export function createZohoSheet(settings, options = {}) {
     return { registrations, employees: names.includes(EMPLOYEES_TAB) ? EMPLOYEES_TAB : null };
   }
 
-  async function read() {
+  /** With rowsOnly, the employee list we already have is kept: one call instead of two. */
+  async function read({ rowsOnly = false } = {}) {
     tabs ??= await findTabs();
     const registrations = (await readTab(tabs.registrations, SHEET_COLUMNS.length)).slice(1);
-    const employees = tabs.employees ? (await readTab(tabs.employees, 2)).slice(1) : null;
+    const employees = rowsOnly && known ? known.employees : tabs.employees ? (await readTab(tabs.employees, 2)).slice(1) : null;
     known = { registrations, employees, version: versionOf(registrations, employees), at: now() };
     return known;
   }
 
   const stateOf = ({ registrations, employees, version }) => ({ sheetUrl, registrations, employees, version });
 
-  async function commit({ version, registrations: changes = [], employees }) {
-    const current = known && now() - known.at <= trustMs ? known : await read();
+  async function commit({ version, registrations: changes = [], employees, fresh = false }) {
+    const current = !fresh && known && now() - known.at <= trustMs ? known : await read({ rowsOnly: fresh === 'rows' });
     if (current.version !== version) return { ok: true, conflict: true, state: stateOf(current) };
 
     const rows = current.registrations.map((row) => [...row]);
     for (const { row, values } of changes) {
       const old = rows[row - 2];
-      if (old?.[0] && (old[0] !== values[0] || old[3] !== values[3])) {
+      if (old?.[3] && (old[0] !== values[0] || old[3] !== values[3])) {
         throw new Error('An existing assignment can never be changed.');
       }
       while (rows.length < row - 1) rows.push(Array(SHEET_COLUMNS.length).fill(''));
@@ -194,12 +196,12 @@ export function createZohoSheet(settings, options = {}) {
     }
 
     known = null; // until the writes below have all succeeded
-    if (changes.length) {
-      // One call covers every changed row, so a busy minute uses few calls.
-      const first = Math.min(...changes.map((c) => c.row));
-      const last = Math.max(...changes.map((c) => c.row));
+    // Only rows that changed are written, so a row that another copy of the
+    // server has just filled in is never overwritten. Neighbouring rows share a call.
+    for (const [first, last] of runsOf(changes.map((c) => c.row))) {
       await writeRows(tabs.registrations, first, rows.slice(first - 2, last - 1));
     }
+    while (rows.length && rows.at(-1).every((cell) => !cell)) rows.pop();
     let list = current.employees;
     if (employees) {
       if (!tabs.employees) {
@@ -227,6 +229,7 @@ export function createZohoSheet(settings, options = {}) {
       if (request.action === 'commit') return commit(request);
       throw new Error(`Unknown request ${request.action}`);
     },
+    /** Empties the registrations tab and returns how many people had drawn. The app sets the rows up again. */
     async clearRegistrations() {
       const { registrations } = await read();
       if (registrations.length) {
@@ -235,7 +238,7 @@ export function createZohoSheet(settings, options = {}) {
         });
       }
       known = null;
-      return registrations.length;
+      return registrations.filter((row) => row[3]).length;
     },
     tabs: async () => { tabs ??= await findTabs(); return tabs; },
   };
@@ -249,6 +252,16 @@ export function createZohoSheet(settings, options = {}) {
 function versionOf(registrations, employees) {
   const essentials = registrations.map((row) => [row[0], row[2], row[3], row[6]]);
   return createHash('sha256').update(JSON.stringify([essentials, employees])).digest('base64url');
+}
+
+/** Row numbers grouped into runs of neighbours: [2, 3, 4, 9] -> [[2, 4], [9, 9]]. */
+function runsOf(rowNumbers) {
+  const runs = [];
+  for (const row of [...new Set(rowNumbers)].sort((a, b) => a - b)) {
+    if (runs.length && runs.at(-1)[1] === row - 1) runs.at(-1)[1] = row;
+    else runs.push([row, row]);
+  }
+  return runs;
 }
 
 function toCsv(rows) {

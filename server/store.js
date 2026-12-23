@@ -4,21 +4,28 @@ export const SHEET_COLUMNS = [
   'Employee Name', 'Phone Number', 'Email Address', 'Assigned Secret Santa Person',
   'Registration Date & Time', 'Assignment Status', 'Email Delivery Status',
 ];
+export const NOT_DRAWN = 'Not drawn yet';
 const FIELDS = ['name', 'phone', 'email', 'receiver', 'registeredAt', 'assignmentStatus', 'emailStatus'];
-const toRow = (registration) => FIELDS.map((field) => registration[field]);
+const toRow = (registration) => FIELDS.map((field) => registration?.[field] ?? '');
+const notDrawn = (name) => ({ name, phone: '', email: '', receiver: '', registeredAt: '', assignmentStatus: NOT_DRAWN, emailStatus: '' });
+const hasStarted = (state) => state.registrations.some((r) => r.receiver.trim());
 
 /**
  * The Zoho Sheet as this app's data store.
  *
+ * The registrations tab has one row per employee, set up in advance. Each draw
+ * fills in only that person's row, and only rows that changed are written, so
+ * several copies of the server (as Vercel runs) never overwrite each other's
+ * draws. Until the first draw the rows follow the employee list; after it, the
+ * list of people taking part is fixed.
+ *
  * `update(change)` is the only way to modify anything. Each change is a plain
  * function that edits a draft of the sheet's contents. The draft is saved only
  * if the sheet still matches what the draft was based on; if anything else has
- * changed it, the function runs again on the new contents. So an assignment is
- * never based on out-of-date names, even if someone edits the sheet by hand.
+ * changed it, the function runs again on the new contents.
  *
  * Zoho takes a second or so per call, so changes that arrive while one is
- * being saved wait and are then saved together. A whole office pressing the
- * button at once needs only a few calls.
+ * being saved wait and are then saved together.
  */
 export function createStore(callSheet, { seedEmployees = [] } = {}) {
   let cache = null; // the last contents we know of: { version, sheetUrl, employees, registrations }
@@ -49,19 +56,32 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
     return reply ?? load();
   }
 
+  /** Until somebody has drawn, there is one "not drawn yet" row per employee, in the list's order. */
+  function followList(draft) {
+    if (!draft.employees || hasStarted(draft)) return;
+    const rows = draft.employees.map((e) => notDrawn(e.name));
+    if (JSON.stringify(rows.map(toRow)) !== JSON.stringify(draft.registrations.map(toRow))) draft.registrations = rows;
+  }
+
   /** Returns the saved state, or null if the sheet had changed in the meantime. */
   async function save(before, draft) {
-    const changedRows = draft.registrations.flatMap((registration, i) => {
-      const values = toRow(registration);
-      const old = before.registrations[i];
-      return old && JSON.stringify(toRow(old)) === JSON.stringify(values) ? [] : [{ row: i + 2, values }];
-    });
+    const changedRows = [];
+    for (let i = 0; i < Math.max(draft.registrations.length, before.registrations.length); i++) {
+      const values = toRow(draft.registrations[i]);
+      if (JSON.stringify(values) !== JSON.stringify(toRow(before.registrations[i]))) changedRows.push({ row: i + 2, values });
+    }
     const employeesChanged = JSON.stringify(draft.employees) !== JSON.stringify(before.employees);
     if (!changedRows.length && !employeesChanged) return before;
 
+    const renamed = draft.registrations.some((r, i) => r.name !== before.registrations[i]?.name)
+      || draft.registrations.length !== before.registrations.length;
+    const newDraw = draft.registrations.some((r, i) => r.receiver && !before.registrations[i]?.receiver);
     const reply = await callSheet({
       action: 'commit',
       version: before.version,
+      // Setting the rows up again, or a new draw, must be checked against what the
+      // sheet holds right now: another copy of the server may have just changed it.
+      fresh: renamed ? 'all' : newDraw ? 'rows' : false,
       registrations: changedRows,
       ...(employeesChanged && { employees: draft.employees.map((e) => [e.name, e.team]) }),
     });
@@ -80,6 +100,7 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
       try {
         const before = cache ?? await load();
         const draft = structuredClone(before);
+        followList(draft);
         const outcomes = jobs.map((job) => {
           try {
             return { value: job.change(draft) };
@@ -87,6 +108,7 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
             return { error };
           }
         });
+        followList(draft); // a change to the list moves the rows in the same save
         // Before refusing somebody, make sure it isn't because our copy is old.
         if (!fresh && outcomes.some((outcome) => outcome.error)) {
           await load();

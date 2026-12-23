@@ -13,10 +13,11 @@ export function loadConfig(env = process.env) {
   const text = (key, fallback = '') => (env[key] ?? '').trim() || fallback;
 
   const config = {
-    production: env.NODE_ENV === 'production',
+    production: env.NODE_ENV === 'production' || Boolean(env.VERCEL),
     port: Number(text('PORT', '3000')),
-    trustProxy: Number(text('TRUST_PROXY', '0')),
+    trustProxy: Number(text('TRUST_PROXY', env.VERCEL ? '1' : '0')),
     adminPassword: text('ADMIN_PASSWORD'),
+    drawSecret: text('DRAW_SECRET'),
     defaultCountry: text('DEFAULT_COUNTRY', 'IN'),
     email: {
       provider: text('EMAIL_PROVIDER').toLowerCase(),
@@ -46,6 +47,9 @@ export function loadConfig(env = process.env) {
   if (config.adminPassword.length < 10) {
     problems.push('ADMIN_PASSWORD must be set and at least 10 characters long.');
   }
+  if (config.drawSecret.length < 16) {
+    problems.push('DRAW_SECRET must be set: 16+ random characters. It decides the pairs, so never change it once people have started drawing.');
+  }
   const { email } = config;
   const required = {
     '': [],
@@ -60,7 +64,7 @@ export function loadConfig(env = process.env) {
     }
   }
   if (problems.length) {
-    throw new Error(`Configuration problem:\n  - ${problems.join('\n  - ')}\nSee .env.example.`);
+    throw new Error(`Configuration problem:\n  - ${problems.join('\n  - ')}\nSee .env.example.${env.VERCEL ? ' On Vercel, add them in Project Settings > Environment Variables, then redeploy.' : ''}`);
   }
   return config;
 }

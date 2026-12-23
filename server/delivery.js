@@ -5,14 +5,17 @@ const RETRY_MINUTES = [1, 5, 15, 60];
 const PARALLEL_EMAILS = 2; // gentle on the mail provider's sending limits
 
 /**
- * Emails everyone whose row says "Pending", then records the outcome in the sheet.
+ * Sends the assignment emails, then records the outcome in the sheet.
  *
- * The sheet is the to-do list, so nothing is forgotten if the server restarts,
- * and a failed email never affects the assignment. Attempts are counted in
- * memory. Run a single copy of the server, or an email could be sent twice.
+ * A new draw says "Sending", and only the copy of the server that made it sends
+ * it, right away: kick(name). Retries and resends say "Pending", and any copy
+ * sends those: kick(). The sheet is the to-do list, and a failed email never
+ * affects the assignment. Attempts are counted in memory.
  */
 export function createDelivery(store, sendEmail) {
   const progress = new Map(); // "name|address" -> { attempts, nextAt, status }
+  const wanted = new Set(); // people whose email this copy should send now
+  let everyone = false;
   let running = null;
   let again = false;
 
@@ -21,10 +24,17 @@ export function createDelivery(store, sendEmail) {
   async function run() {
     do {
       again = false;
+      const names = new Set(wanted);
+      const all = everyone;
+      wanted.clear();
+      everyone = false;
       const state = store.peek() ?? await store.read();
-      const teams = new Map(state.employees.map((e) => [nameKey(e.name), e.team]));
-      const due = state.registrations.filter((r) =>
-        r.name && r.emailStatus.startsWith('Pending') && (progress.get(keyOf(r))?.nextAt ?? 0) <= Date.now());
+      const teams = new Map((state.employees ?? []).map((e) => [nameKey(e.name), e.team]));
+      const due = state.registrations.filter((r) => {
+        if (!r.receiver || (progress.get(keyOf(r))?.nextAt ?? 0) > Date.now()) return false;
+        if (names.has(nameKey(r.name))) return r.emailStatus === 'Sending' || r.emailStatus.startsWith('Pending');
+        return all && r.emailStatus.startsWith('Pending');
+      });
       const lanes = Array.from({ length: PARALLEL_EMAILS }, async () => {
         while (due.length) {
           const registration = due.shift();
@@ -68,9 +78,11 @@ export function createDelivery(store, sendEmail) {
   }
 
   return {
-    /** Starts processing now. Safe to call at any time; never throws. */
-    kick() {
+    /** Sends this person's email now, or with no name every retry that is due. Safe to call at any time; never throws. */
+    kick(name) {
       if (!sendEmail) return Promise.resolve();
+      if (name) wanted.add(nameKey(name));
+      else everyone = true;
       if (running) { again = true; return running; }
       running = run()
         .catch((err) => console.error('Emails could not be processed, will retry:', err.message))

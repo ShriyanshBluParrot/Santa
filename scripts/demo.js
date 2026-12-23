@@ -7,7 +7,7 @@ import { FAKE_SETTINGS, createFakeZoho } from '../test/fake-zoho.js';
 const password = 'demo-password';
 const config = {
   production: false, port: Number(process.env.PORT || 3000), trustProxy: 0, defaultCountry: 'IN',
-  adminPassword: password, email: { provider: 'demo' }, zoho: { missing: [] },
+  adminPassword: password, drawSecret: 'demo-draw-secret-not-for-real-use', email: { provider: 'demo' }, zoho: { missing: [] },
 };
 startServer(config, {
   sheet: createZohoSheet(FAKE_SETTINGS, { fetch: createFakeZoho({ delayMs: 400 }).fetch }),

@@ -14,8 +14,8 @@ const config = loadConfig();
 await step('Zoho Sheet', async () => {
   if (config.zoho.missing.length) throw new Error(notConnectedMessage(config.zoho.missing));
   const { state } = await createZohoSheet(config.zoho).call({ action: 'read' });
-  const drawn = state.registrations.filter((row) => row[0]).length;
-  return `${state.sheetUrl}  (${drawn} registrations, ${state.employees?.length ?? 'no'} employees${state.employees ? '' : ' yet: they are added on first start'})`;
+  const drawn = state.registrations.filter((row) => row[3]).length;
+  return `${state.sheetUrl}  (${drawn} drawn, ${state.employees?.length ?? 'no'} employees${state.employees ? '' : ' yet: they are added on first start'})`;
 });
 await step('Email', async () => {
   const send = createMailer(config);

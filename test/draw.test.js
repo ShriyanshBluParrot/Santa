@@ -1,39 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canComplete, drawReceiver } from '../server/draw.js';
+import { pairing } from '../server/draw.js';
 
-function drawAll(order) {
-  let givers = [...order].sort();
-  let receivers = [...givers];
-  const pairs = new Map();
-  for (const giver of order) {
-    const receiver = drawReceiver(giver, givers, receivers);
-    pairs.set(giver, receiver);
-    givers = givers.filter((name) => name !== giver);
-    receivers = receivers.filter((name) => name !== receiver);
-  }
-  return pairs;
-}
+const people = (size) => Array.from({ length: size }, (_, i) => `p${i}`);
 
-test('every full draw is complete, unique and never gives anyone themselves', () => {
-  for (let size = 2; size <= 45; size++) {
-    for (let round = 0; round < 60; round++) {
-      const order = Array.from({ length: size }, (_, i) => `p${i}`).sort(() => Math.random() - 0.5);
-      const pairs = drawAll(order);
+test('every pairing is complete, unique and never gives anyone themselves', () => {
+  for (let size = 2; size <= 60; size++) {
+    for (let round = 0; round < 30; round++) {
+      const pairs = pairing(people(size), `secret-${size}-${round}`);
+      assert.equal(pairs.size, size);
       assert.equal(new Set(pairs.values()).size, size);
-      for (const [giver, receiver] of pairs) {
-        assert.ok(receiver, `${giver} got nobody`);
-        assert.notEqual(giver, receiver);
-      }
+      for (const [giver, receiver] of pairs) assert.notEqual(giver, receiver);
     }
   }
 });
 
-test('all valid pairings are equally likely, so arriving first or last makes no difference', () => {
+test('the same key and list always give the same pairs, whatever order the list is in', () => {
+  const list = people(45);
+  const first = pairing(list, 'key-one');
+  assert.deepEqual([...pairing([...list].reverse(), 'key-one')], [...first]);
+  assert.deepEqual([...pairing([...list, 'p3'], 'key-one')], [...first], 'a repeated name changes nothing');
+  assert.notDeepEqual([...pairing(list, 'key-two')], [...first], 'another key gives other pairs');
+  assert.notDeepEqual([...pairing([...list, 'p45'], 'key-one')].slice(0, 45), [...first], 'another list gives other pairs');
+});
+
+test('all valid pairings are equally likely', () => {
   const rounds = 45_000;
   const counts = new Map();
   for (let i = 0; i < rounds; i++) {
-    const outcome = [...drawAll(['c', 'a', 'd', 'b'])].sort().map((pair) => pair[1]).join('');
+    const outcome = [...pairing(['c', 'a', 'd', 'b'], `round ${i}`).values()].join('');
     counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
   }
   assert.equal(counts.size, 9); // four people have exactly nine valid pairings
@@ -42,9 +37,8 @@ test('all valid pairings are equally likely, so arriving first or last makes no 
   assert.ok(chiSquare < 31, `chi-square ${chiSquare} (31 is about p = 0.0001 for 8 degrees of freedom)`);
 });
 
-test('recognises the situations that cannot be completed', () => {
-  assert.equal(drawReceiver('a', ['a'], ['a']), null);
-  assert.equal(drawReceiver('a', ['a'], ['b']), 'b');
-  assert.equal(canComplete(['a', 'b'], ['a']), false);
-  assert.equal(canComplete(['a'], ['a', 'b']), true);
+test('fewer than two people cannot be paired', () => {
+  assert.equal(pairing([], 'k'), null);
+  assert.equal(pairing(['a', 'a'], 'k'), null);
+  assert.deepEqual([...pairing(['b', 'a'], 'k')], [['a', 'b'], ['b', 'a']]);
 });

@@ -14,7 +14,8 @@ import { SHEET_COLUMNS } from './store.js';
 const SESSION_HOURS = 12;
 const COOKIE = 'santa_admin';
 
-export function createApp({ santa, config, delivery }) {
+/** `background(promise)` keeps work going after the reply: Vercel's waitUntil there, nothing needed elsewhere. */
+export function createApp({ santa, config, delivery, background = () => {} }) {
   const app = express();
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
@@ -38,14 +39,14 @@ export function createApp({ santa, config, delivery }) {
 
   app.post('/api/register', limit(300), async (req, res) => {
     const result = await santa.register(req.body);
-    delivery.kick();
     res.set('cache-control', 'no-store').json({ ...result, emailOn: Boolean(config.email.provider) });
+    background(delivery.kick(result.name));
   });
 
   app.post('/api/resend', limit(60), async (req, res) => {
-    await santa.requestResend(req.body);
-    delivery.kick();
+    const name = await santa.requestResend(req.body);
     res.json({ ok: true });
+    if (name) background(delivery.kick(name));
   });
 
   // ---- Admin --------------------------------------------------------------
@@ -90,8 +91,10 @@ export function createApp({ santa, config, delivery }) {
     res.json({
       people: data.people,
       sheetUrl: data.sheetUrl,
+      started: data.started,
       emailOn: Boolean(config.email.provider),
     });
+    background(delivery.kick()); // retries that are due
   });
 
   admin.post('/employees', async (req, res) => {
@@ -118,8 +121,8 @@ export function createApp({ santa, config, delivery }) {
   admin.post('/resend', async (req, res) => {
     await santa.adminResend(req.body?.name, req.body?.email);
     delivery.forget(req.body?.name);
-    delivery.kick();
     res.json({ ok: true });
+    background(delivery.kick(req.body?.name));
   });
 
   admin.get('/export.xlsx', async (req, res) => {

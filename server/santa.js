@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
-import { canComplete, drawReceiver } from './draw.js';
+import { pairing } from './draw.js';
 import { AppError } from './errors.js';
 import { cleanText, nameKey } from './roster.js';
 
@@ -34,7 +34,12 @@ function cleanPhone(value, country) {
 const phoneKey = (text, country) =>
   parsePhoneNumberFromString(String(text ?? ''), country)?.number ?? String(text ?? '').replace(/\D/g, '');
 const maskEmail = (email) => email.replace(/^(.).*(@.*)$/, '$1•••$2');
-const drawn = (state) => state.registrations.filter((r) => r.name.trim());
+/** Rows of people who have drawn. */
+const drawn = (state) => state.registrations.filter((r) => r.receiver.trim());
+/** Everyone taking part: one row each. Fixed once the first person draws. */
+const takingPart = (state) => state.registrations.filter((r) => r.name.trim());
+const drawStarted = (state) => drawn(state).length > 0;
+const DRAW_STARTED = 'People have already started drawing, so the list can’t change any more.';
 
 /**
  * Finds the employee somebody means without ever suggesting other people's names.
@@ -67,15 +72,7 @@ function oneLetterApart(a, b) {
   return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
 }
 
-/** Who has not drawn yet, and whose names nobody has drawn yet. */
-function hat(state) {
-  const gave = new Set(drawn(state).map((r) => nameKey(r.name)));
-  const taken = new Set(drawn(state).map((r) => nameKey(r.receiver)));
-  const keys = state.employees.map((e) => nameKey(e.name));
-  return { givers: keys.filter((key) => !gave.has(key)), receivers: keys.filter((key) => !taken.has(key)) };
-}
-
-export function createSanta(store, { defaultCountry }) {
+export function createSanta(store, { defaultCountry, drawSecret }) {
   // Remembered only while the server runs. Losing them costs nothing important:
   // the assignment itself is in the sheet and in the person's email.
   const devices = new Map();
@@ -83,8 +80,8 @@ export function createSanta(store, { defaultCountry }) {
 
   return {
     /**
-     * Registers an employee and permanently reserves their person. The checks,
-     * the draw and the new row are one all-or-nothing store update.
+     * Registers an employee and fills in their row. Who they give to comes from
+     * the list and DRAW_SECRET alone, so every copy of the server agrees on it.
      */
     async register({ name, phone, email, deviceKey } = {}) {
       if (!nameKey(name)) throw new AppError(422, 'no_name', 'Please enter your full name.', { field: 'name' });
@@ -97,14 +94,18 @@ export function createSanta(store, { defaultCountry }) {
       const device = createHash('sha256').update(deviceKey).digest('hex');
 
       return store.update((draft) => {
-        const me = findEmployee(draft.employees, name);
+        const people = takingPart(draft);
+        const me = findEmployee(people, name);
         if (!me) {
+          if (drawStarted(draft) && findEmployee(draft.employees ?? [], name)) {
+            throw new AppError(409, 'joined_late', 'You were added after the draw started, so you can’t join this one. Please tell the organiser.', { field: 'name' });
+          }
           throw new AppError(422, 'unknown_name', 'That name isn’t on the employee list. Check the spelling, use your full name, or ask the organiser.', { field: 'name' });
         }
         const myKey = nameKey(me.name);
-        const teamOf = (person) => draft.employees.find((e) => nameKey(e.name) === nameKey(person))?.team ?? '';
+        const teamOf = (person) => draft.employees?.find((e) => nameKey(e.name) === nameKey(person))?.team ?? '';
 
-        const mine = drawn(draft).find((r) => nameKey(r.name) === myKey);
+        const mine = me.receiver ? me : null;
         if (mine) {
           // The same submission from the same browser tab, for example after the
           // connection dropped, shows the same result again.
@@ -124,30 +125,36 @@ export function createSanta(store, { defaultCountry }) {
           throw new AppError(409, 'phone_used', 'This phone number has already been used to draw a name.', { field: 'phone' });
         }
 
-        const { givers, receivers } = hat(draft);
-        const receiverKey = drawReceiver(myKey, givers, receivers);
-        if (!receiverKey) {
+        const receiverKey = pairing(people.map((r) => nameKey(r.name)), drawSecret)?.get(myKey);
+        const receiver = people.find((r) => nameKey(r.name) === receiverKey);
+        if (!receiver) {
           throw new AppError(409, 'nobody_left', 'There’s no name left that you could draw. Please tell the organiser.');
         }
-        const receiver = draft.employees.find((e) => nameKey(e.name) === receiverKey);
-        draft.registrations.push({
-          name: me.name, phone: myPhone, email: myEmail, receiver: receiver.name,
-          registeredAt: localTime(), assignmentStatus: 'Assigned', emailStatus: 'Pending',
+        if (drawn(draft).some((r) => nameKey(r.receiver) === receiverKey)) {
+          // Only possible if the list or DRAW_SECRET was changed by hand mid-draw.
+          console.error(`Refused a draw: ${receiver.name} was already given to someone. The list or DRAW_SECRET changed after the draw started.`);
+          throw new AppError(409, 'draw_changed', 'The draw was changed after it started, so it can’t go on safely. Please tell the organiser.');
+        }
+        // "Sending": this copy of the server emails it right away (see delivery.js).
+        Object.assign(me, {
+          phone: myPhone, email: myEmail, receiver: receiver.name,
+          registeredAt: localTime(), assignmentStatus: 'Assigned', emailStatus: 'Sending',
         });
         devices.set(myKey, device);
-        return { name: me.name, receiver: receiver.name, receiverTeam: receiver.team };
+        return { name: me.name, receiver: receiver.name, receiverTeam: teamOf(receiver.name) };
       });
     },
 
     /** Sends only to the address already on file, and the reply never says whether it matched. */
     async requestResend({ name, email } = {}) {
       const address = cleanEmail(email);
-      await store.update((draft) => {
-        const me = findEmployee(draft.employees, name);
-        const mine = me && drawn(draft).find((r) => nameKey(r.name) === nameKey(me.name) && r.email === address);
-        if (!mine || Date.now() - (lastResend.get(address) ?? 0) < RESEND_COOLDOWN_MS) return;
+      return store.update((draft) => {
+        const me = findEmployee(takingPart(draft), name);
+        const mine = me?.receiver && me.email === address ? me : null;
+        if (!mine || Date.now() - (lastResend.get(address) ?? 0) < RESEND_COOLDOWN_MS) return null;
         lastResend.set(address, Date.now());
         mine.emailStatus = 'Pending';
+        return mine.name; // for the server only: the reply never says whether it matched
       });
     },
 
@@ -169,6 +176,7 @@ export function createSanta(store, { defaultCountry }) {
       if (!people.length) throw new AppError(422, 'no_names', 'No names were found. Put one name on each line.');
       if (people.length > 2000) throw new AppError(422, 'too_many', 'That list has more than 2,000 names.');
       return store.update((draft) => {
+        if (drawStarted(draft)) throw new AppError(409, 'draw_started', DRAW_STARTED);
         const known = new Set(draft.employees.map((e) => nameKey(e.name)));
         const fresh = people.filter((p) => !known.has(nameKey(p.name)));
         draft.employees.push(...fresh);
@@ -181,17 +189,7 @@ export function createSanta(store, { defaultCountry }) {
       await store.update((draft) => {
         const person = draft.employees.find((e) => nameKey(e.name) === key);
         if (!person) throw new AppError(404, 'not_found', 'That employee is no longer on the list.');
-        const { givers, receivers } = hat(draft);
-        if (!givers.includes(key)) {
-          throw new AppError(409, 'has_drawn', `${person.name} has already drawn a name, so they can’t be removed.`);
-        }
-        if (!receivers.includes(key)) {
-          throw new AppError(409, 'was_drawn', `Someone has already drawn ${person.name}, so they can’t be removed.`);
-        }
-        const without = (keys) => keys.filter((other) => other !== key);
-        if (givers.length > 1 && !canComplete(without(givers), without(receivers))) {
-          throw new AppError(409, 'would_strand', `Removing ${person.name} would leave the last person with only their own name.`);
-        }
+        if (drawStarted(draft)) throw new AppError(409, 'draw_started', DRAW_STARTED);
         draft.employees = draft.employees.filter((e) => e !== person);
       });
     },
@@ -199,19 +197,23 @@ export function createSanta(store, { defaultCountry }) {
     /** Everything for the dashboard and the Excel export. Pairs are left out unless asked for. */
     async overview({ withPairs, maxAgeMs = 0 }) {
       const state = await store.read(maxAgeMs);
-      const { givers, receivers } = hat(state);
-      // The sheet lists registrations in the order they happened.
-      const byName = new Map(drawn(state).map((r, order) => [nameKey(r.name), { ...r, order }]));
-      const people = state.employees.map(({ name, team }) => {
+      const started = drawStarted(state);
+      // "order" is the order people drew in, oldest first.
+      const inOrder = drawn(state).map((r, row) => ({ r, row })).sort((a, b) => a.r.registeredAt.localeCompare(b.r.registeredAt) || a.row - b.row);
+      const byName = new Map(inOrder.map(({ r }, order) => [nameKey(r.name), { ...r, order }]));
+      const teams = new Map((state.employees ?? []).map((e) => [nameKey(e.name), e.team]));
+      // Before the first draw the rows follow the employee list; after it, the rows are who takes part.
+      const list = started ? takingPart(state).map((r) => ({ name: r.name, team: teams.get(nameKey(r.name)) ?? '' })) : state.employees ?? [];
+      const people = list.map(({ name, team }) => {
         const { receiver, ...registration } = byName.get(nameKey(name)) ?? {};
         return {
           name,
           team,
-          removable: givers.includes(nameKey(name)) && receivers.includes(nameKey(name)),
+          removable: !started,
           registration: receiver ? { ...registration, ...(withPairs && { receiver }) } : null,
         };
       });
-      return { people, sheetUrl: state.sheetUrl };
+      return { people, sheetUrl: state.sheetUrl, started };
     },
   };
 }

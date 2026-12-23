@@ -7,11 +7,13 @@ import { createApp } from '../server/app.js';
 import { createDelivery } from '../server/delivery.js';
 import { parseRosterText } from '../server/roster.js';
 import { createSanta } from '../server/santa.js';
-import { SHEET_COLUMNS, createStore } from '../server/store.js';
+import { NOT_DRAWN, SHEET_COLUMNS, createStore } from '../server/store.js';
 import { createZohoSheet } from '../server/zoho.js';
 import { FAKE_SETTINGS, createFakeZoho } from './fake-zoho.js';
 
 const ROSTER = parseRosterText(readFileSync(new URL('../data/employees.csv', import.meta.url), 'utf8')).people;
+const SIZE = ROSTER.length;
+const DRAW_SECRET = 'test-draw-secret-0123456789';
 const ADMIN_PASSWORD = 'test-password-123';
 
 const person = (name, n, extra = {}) => ({
@@ -20,7 +22,7 @@ const person = (name, n, extra = {}) => ({
 
 /** The real app and real Zoho client on a spare port, with a pretend Zoho and fake email. No test can reach a real person. */
 async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employees = ROSTER } = {}) {
-  const config = { production: false, trustProxy: 0, adminPassword: ADMIN_PASSWORD, defaultCountry: 'IN', email: { provider: sendEmail ? 'smtp' : '' } };
+  const config = { production: false, trustProxy: 0, adminPassword: ADMIN_PASSWORD, drawSecret: DRAW_SECRET, defaultCountry: 'IN', email: { provider: sendEmail ? 'smtp' : '' } };
   const sheet = createZohoSheet(FAKE_SETTINGS, { fetch: zoho.fetch, perMinute: Infinity });
   const store = createStore(sheet.call, { seedEmployees: employees });
   const delivery = createDelivery(store, sendEmail);
@@ -45,7 +47,8 @@ async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employee
     zoho, sheet, store, delivery, call,
     draw: (who) => call('POST', '/api/register', who),
     signIn: () => call('POST', '/api/admin/login', { password: ADMIN_PASSWORD }),
-    rows: () => zoho.tab('Sheet1').slice(1),
+    /** Rows of people who have drawn. */
+    rows: () => zoho.tab('Sheet1').slice(1).filter((r) => r[3]),
   };
 }
 
@@ -55,16 +58,18 @@ function assertPerfectDraw(rows, size) {
   rows.forEach((r) => assert.notEqual(r[0], r[3]));
 }
 
-test('the first start fills in the sheet: headers and the 45 employees', async (t) => {
+test('the first start fills in the sheet: the employees, and one "not drawn yet" row each', async (t) => {
   const { zoho, store } = await startApp(t);
   await store.read();
-  assert.deepEqual(zoho.tab('Sheet1'), [SHEET_COLUMNS]);
   assert.deepEqual(zoho.tab('Employees')[0], ['Name', 'Designation']);
-  assert.equal(zoho.tab('Employees').length, 46);
+  assert.equal(zoho.tab('Employees').length, SIZE + 1);
   assert.deepEqual(zoho.tab('Employees')[2], ['Shriyansh', 'AI Team']);
+  assert.deepEqual(zoho.tab('Employees').at(-1), ['Aarushi Malhotra', 'Co-Founder']);
+  assert.deepEqual(zoho.tab('Sheet1')[0], SHEET_COLUMNS);
+  assert.deepEqual(zoho.tab('Sheet1').slice(1), ROSTER.map((e) => [e.name, '', '', '', '', NOT_DRAWN]));
 });
 
-test('all 45 employees pressing the button together: one unique person, row and email each', async (t) => {
+test('everyone pressing the button together: one unique person, row and email each', async (t) => {
   const sent = [];
   const zoho = createFakeZoho({ delayMs: 40 });
   const app = await startApp(t, { zoho, sendEmail: async (to, message) => { sent.push({ to, ...message }); } });
@@ -73,11 +78,11 @@ test('all 45 employees pressing the button together: one unique person, row and 
 
   await app.delivery.kick();
   await app.delivery.kick();
-  assertPerfectDraw(app.rows(), 45);
-  assert.equal(sent.length, 45);
+  assertPerfectDraw(app.rows(), SIZE);
+  assert.equal(sent.length, SIZE);
   const reads = zoho.calls.filter((m) => m === 'worksheet.content.get').length;
-  assert.ok(reads <= 6, `the sheet is read only a few times (${reads})`);
-  assert.ok(zoho.calls.length < 60, `45 draws and 45 emails are saved together (${zoho.calls.length} calls)`);
+  assert.ok(reads <= 10, `the sheet is read only a few times (${reads})`);
+  assert.ok(zoho.calls.length < 90, `the draws and emails are saved together (${zoho.calls.length} calls)`);
   results.forEach(({ body }, i) => {
     const row = app.rows().find((r) => r[0] === body.name);
     assert.deepEqual([row[2], row[3], row[5], row[6]], [`person${i}@example.com`, body.receiver, 'Assigned', 'Sent']);
@@ -182,16 +187,47 @@ test('if Zoho is down nobody is assigned, and it works again afterwards', async 
   assert.equal((await app.draw(person('Palak', 1))).status, 200);
 });
 
-test('changes made by hand in the sheet are respected', async (t) => {
+test('changes made by hand in the sheet are respected, but the list is fixed once drawing starts', async (t) => {
   const app = await startApp(t, { employees: [{ name: 'Asha', team: '' }, { name: 'Bimal', team: '' }, { name: 'Chitra', team: '' }] });
   await app.draw(person('Asha', 1));
-  app.zoho.grid('Sheet1').length = 1; // the organiser deletes a test registration
+  app.zoho.grid('Sheet1').length = 1; // the organiser deletes the test registrations
+  app.zoho.grid('Employees').push(['Deepa', 'HR']); // and adds someone before the real draw
   assert.equal((await app.draw(person('Asha', 1, { deviceKey: 'a-different-device' }))).status, 200);
-  app.zoho.grid('Employees').push(['Deepa', 'HR']);
-  assert.equal((await app.draw(person('Deepa', 2))).status, 200);
-  await app.draw(person('Bimal', 3));
-  await app.draw(person('Chitra', 4));
+  assert.equal(app.zoho.tab('Sheet1').length, 5, 'Deepa got a row');
+  app.zoho.grid('Employees').push(['Esha', 'HR']); // too late: people have drawn
+  const late = await app.draw(person('Esha', 5));
+  assert.equal(late.body.error, 'joined_late');
+  for (const [i, name] of ['Bimal', 'Chitra', 'Deepa'].entries()) assert.equal((await app.draw(person(name, i + 2))).status, 200);
   assertPerfectDraw(app.rows(), 4);
+});
+
+test('two copies of the server (as on Vercel) drawing at once never clash', async (t) => {
+  const zoho = createFakeZoho({ delayMs: 30 });
+  const sent = [];
+  const sendEmail = async (to) => { sent.push(to); };
+  const [a, b] = [await startApp(t, { zoho, sendEmail }), await startApp(t, { zoho, sendEmail })];
+  await a.store.read(); // the rows are set up before the link is shared
+  const results = await Promise.all(ROSTER.map((e, i) => (i % 2 ? a : b).draw(person(e.name, i))));
+  assert.deepEqual([...new Set(results.map((r) => r.status))], [200]);
+  await Promise.all([a.delivery.kick(), b.delivery.kick()]);
+  await Promise.all([a.delivery.kick(), b.delivery.kick()]);
+  assertPerfectDraw(a.rows(), SIZE);
+  results.forEach(({ body }) => assert.equal(a.rows().find((r) => r[0] === body.name)[3], body.receiver));
+  assert.equal(sent.length, SIZE, 'one email each, none twice');
+  assert.deepEqual([...new Set(a.rows().map((r) => r[6]))], ['Sent']);
+  // Right after a draw on one copy, the other copy refuses the same person.
+  await a.draw(person('Kunal', 98, { deviceKey: 'kunal-device-on-a' })).then(() => {});
+  const fresh = await startApp(t, { zoho });
+  await fresh.store.read();
+  const [onA, onFresh] = await Promise.all([
+    a.call('GET', '/api/health'),
+    fresh.draw(person('Kunal', 97, { deviceKey: 'kunal-device-on-fresh' })),
+  ]);
+  assert.equal(onA.status, 200);
+  assert.equal(onFresh.body.error, 'already_drawn');
+  // A third copy, started later, agrees on everything and refuses repeats.
+  const c = await startApp(t, { zoho });
+  assert.equal((await c.draw(person('Kunal', 99))).body.error, 'already_drawn');
 });
 
 test('failed emails are retried, reported, and never affect the assignment', async (t) => {
@@ -255,7 +291,7 @@ test('password guessing is cut off', async (t) => {
   assert.deepEqual(statuses.slice(9), [401, 429, 429]);
 });
 
-test('the admin can paste, upload and remove names, but not break a draw in progress', async (t) => {
+test('the admin can paste, upload and remove names until the first draw', async (t) => {
   const app = await startApp(t, { employees: [] });
   await app.signIn();
   const pasted = await app.call('POST', '/api/admin/employees', { text: '1\tAsha Rao\tAI Team\n2\tBimal\tSales\n3\tasha  rao\tHR\n' });
@@ -275,22 +311,25 @@ test('the admin can paste, upload and remove names, but not break a draw in prog
 
   const people = async () => (await app.call('GET', '/api/admin/overview?pairs=1')).body.people;
   const remove = async (name) => app.call('POST', '/api/admin/employees/remove', { name });
-  const drew = (await app.draw(person('Asha Rao', 1))).body;
-  assert.equal((await remove('Asha Rao')).body.error, 'has_drawn');
-  assert.equal((await remove(drew.receiver)).body.error, 'was_drawn');
-  const free = (await people()).filter((p) => p.removable);
-  assert.equal(free.length, 2);
-  assert.equal((await remove(free[0].name)).status, 200);
+  assert.equal((await people()).filter((p) => p.removable).length, 4);
+  assert.equal((await remove('Deepa')).status, 200);
   assert.equal(app.zoho.tab('Employees').length, 4, 'the removed name is cleared from the sheet');
-  const rest = (await people()).filter((p) => !p.registration).map((p) => p.name);
-  for (const [i, name] of rest.entries()) assert.equal((await app.draw(person(name, i + 2))).status, 200);
+  assert.deepEqual(app.zoho.tab('Sheet1').slice(1).map((r) => r[0]), ['Asha Rao', 'Bimal', 'Rao, Chitra'], 'and from the rows');
+
+  await app.draw(person('Asha Rao', 1));
+  assert.equal((await remove('Bimal')).body.error, 'draw_started');
+  assert.equal((await app.call('POST', '/api/admin/employees', { text: 'Esha' })).body.error, 'draw_started');
+  assert.equal((await people()).filter((p) => p.removable).length, 0);
+  for (const [i, name] of ['Bimal', 'Rao, Chitra'].entries()) assert.equal((await app.draw(person(name, i + 2))).status, 200);
   assertPerfectDraw(app.rows(), 3);
 });
 
 test('the Excel export lists assignments in order and who is missing', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const app = await startApp(t);
   await app.signIn();
   const first = (await app.draw(person('Suhel', 1))).body;
+  t.mock.timers.tick(2000);
   await app.draw(person('Anmol', 2));
   const file = await app.call('GET', '/api/admin/export.xlsx');
   assert.match(file.headers.get('content-disposition'), /secret-santa-\d{4}-\d\d-\d\d\.xlsx/);
@@ -298,7 +337,7 @@ test('the Excel export lists assignments in order and who is missing', async (t)
   assert.deepEqual(assignments[0], SHEET_COLUMNS);
   assert.deepEqual(assignments[1].slice(0, 4), ['Suhel', '98765 43211', 'person1@example.com', first.receiver]);
   assert.equal(assignments[2][0], 'Anmol');
-  assert.equal((await readSheet(file.body, 'Not yet participated')).length, 44);
+  assert.equal((await readSheet(file.body, 'Not yet participated')).length, SIZE - 1);
 });
 
 // ---- The Zoho client on its own ----------------------------------------------
@@ -309,7 +348,7 @@ test('a first tab that holds other data is left alone, and a "Secret Santa" tab 
   assert.equal((await app.draw(person('Riya', 1))).status, 200);
   assert.deepEqual(zoho.tab('Sheet1'), [['Name', 'Designation'], ['Asha', 'HR']]);
   assert.deepEqual(zoho.tabNames(), ['Sheet1', 'Secret Santa', 'Employees']);
-  assert.equal(zoho.tab('Secret Santa')[1][0], 'Riya');
+  assert.equal(zoho.tab('Secret Santa').slice(1).filter((r) => r[3]).map((r) => r[0]).join(), 'Riya');
 });
 
 test('the Zoho client refuses stale saves and changes to an existing assignment', async () => {
@@ -363,6 +402,7 @@ test('reset deletes every registration but keeps the headers and employees', asy
   await app.draw(person('Kunal', 2));
   assert.equal(await app.sheet.clearRegistrations(), 2);
   assert.deepEqual(app.zoho.tab('Sheet1'), [SHEET_COLUMNS]);
-  assert.equal(app.zoho.tab('Employees').length, 46);
+  assert.equal(app.zoho.tab('Employees').length, SIZE + 1);
   assert.equal((await app.draw(person('Riya', 1, { deviceKey: 'fresh-start-device' }))).status, 200, 'people can draw again');
+  assert.equal(app.zoho.tab('Sheet1').length, SIZE + 1, 'and the rows are set up again');
 });

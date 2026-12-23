@@ -9,13 +9,19 @@ import { createSanta } from './santa.js';
 import { createStore } from './store.js';
 import { createZohoSheet } from './zoho.js';
 
-/** Connects the parts and starts listening. `sheet` is null until Zoho is connected. */
-export function startServer(config, { sheet, sendEmail }) {
+/** Connects the parts. `sheet` is null until Zoho is connected. Used here and by api/index.js on Vercel. */
+export function buildApp(config, { sheet, sendEmail, background }) {
   const seed = parseRosterText(readFileSync(path.join(ROOT, 'data', 'employees.csv'), 'utf8')).people;
   const notConnected = async () => { throw new Error(notConnectedMessage(config.zoho.missing)); };
   const store = createStore(sheet ? sheet.call : notConnected, { seedEmployees: seed });
   const delivery = createDelivery(store, sheet ? sendEmail : null);
-  const app = createApp({ santa: createSanta(store, config), config, delivery });
+  const app = createApp({ santa: createSanta(store, config), config, delivery, background });
+  return { app, store, delivery };
+}
+
+/** Runs the app as an ordinary server, for this computer or a host other than Vercel. */
+export function startServer(config, { sheet, sendEmail }) {
+  const { app, store, delivery } = buildApp(config, { sheet, sendEmail });
 
   const server = app.listen(config.port, (err) => {
     if (err) {
@@ -49,7 +55,7 @@ if (import.meta.main ?? process.argv[1] === import.meta.filename) {
   } else {
     try {
       const { employees, registrations } = await store.read();
-      console.log(`  Sheet:      ${sheet.sheetUrl}\n              ${employees.length} employees, ${registrations.filter((r) => r.name).length} drawn so far`);
+      console.log(`  Sheet:      ${sheet.sheetUrl}\n              ${employees.length} employees, ${registrations.filter((r) => r.receiver).length} drawn so far`);
     } catch (err) {
       console.error(`  Sheet:      NOT WORKING. ${err.extra?.cause ?? err.message}`);
     }
