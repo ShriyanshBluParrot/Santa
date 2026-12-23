@@ -86,7 +86,7 @@ function fixedPairs(people, pairs = []) {
   return keys;
 }
 
-export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: setPairs = [] }) {
+export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: setPairs = [], emailDomains = [] }) {
   // Remembered only while the server runs. Losing them costs nothing important:
   // the assignment itself is in the sheet and in the person's email.
   const devices = new Map();
@@ -96,6 +96,9 @@ export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: set
     if (!nameKey(name)) throw new AppError(422, 'no_name', 'Please enter your full name.', { field: 'name' });
     const myPhone = cleanPhone(phone, defaultCountry);
     const myEmail = cleanEmail(email);
+    if (emailDomains.length && !emailDomains.includes(myEmail.split('@')[1])) {
+      throw new AppError(422, 'email_domain', `Please use your work email address, ending in @${emailDomains.join(' or @')}.`, { field: 'email' });
+    }
     const samePhone = (other) => phoneKey(other, defaultCountry) === phoneKey(myPhone, defaultCountry);
     return { myPhone, myEmail, samePhone };
   }

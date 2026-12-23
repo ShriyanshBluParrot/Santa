@@ -21,8 +21,8 @@ const person = (name, n, extra = {}) => ({
 });
 
 /** The real app and real Zoho client on a spare port, with a pretend Zoho and fake email. No test can reach a real person. */
-async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employees = ROSTER, fixedPairs = [] } = {}) {
-  const config = { production: false, trustProxy: 0, adminPassword: ADMIN_PASSWORD, drawSecret: DRAW_SECRET, fixedPairs, defaultCountry: 'IN', email: { provider: sendEmail ? 'smtp' : '' } };
+async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employees = ROSTER, fixedPairs = [], emailDomains = [] } = {}) {
+  const config = { production: false, trustProxy: 0, adminPassword: ADMIN_PASSWORD, drawSecret: DRAW_SECRET, fixedPairs, emailDomains, defaultCountry: 'IN', email: { provider: sendEmail ? 'smtp' : '' } };
   const sheet = createZohoSheet(FAKE_SETTINGS, { fetch: zoho.fetch, perMinute: Infinity });
   const store = createStore(sheet.call, { seedEmployees: employees });
   const delivery = createDelivery(store, sendEmail);
@@ -208,6 +208,16 @@ test('with email on, everyone proves their address with a one-time code first', 
   assert.ok(drew.body.receiver);
   assert.equal((await app.call('POST', '/api/code', riya)).body.error, 'already_drawn', 'no code is sent to someone who has drawn');
   assert.equal((await app.call('POST', '/api/code', person('Riya', 2, { name: 'Priya Sharma' }))).body.error, 'unknown_name');
+});
+
+test('only work email addresses can draw', async (t) => {
+  const app = await startApp(t, { emailDomains: ['bluparrot.in'] });
+  for (const email of ['riya@gmail.com', 'riya@bluparrot.in.evil.com', 'riya@notbluparrot.in']) {
+    const { status, body } = await app.draw(person('Riya', 1, { email }));
+    assert.deepEqual([status, body.error, body.field], [422, 'email_domain', 'email'], email);
+  }
+  assert.match((await app.draw(person('Riya', 1, { email: 'x@gmail.com' }))).body.message, /@bluparrot\.in/);
+  assert.equal((await app.draw(person('Riya', 1, { email: ' Riya@BluParrot.in ' }))).status, 200);
 });
 
 test('pairs set by the organiser are kept, and everyone else is drawn as usual', async (t) => {

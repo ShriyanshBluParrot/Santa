@@ -21,6 +21,8 @@ export function loadConfig(env = process.env) {
     // "Giver > Receiver; Giver > Receiver", full names as on the list
     fixedPairs: text('FIXED_PAIRS').split(/[;\n]/).map((pair) => pair.trim()).filter(Boolean).map((pair) => pair.split('>').map((name) => name.trim())),
     defaultCountry: text('DEFAULT_COUNTRY', 'IN'),
+    // Only work addresses can draw. Several domains: "a.com, b.com". "*" allows any.
+    emailDomains: text('EMAIL_DOMAINS', 'bluparrot.in').toLowerCase().split(',').map((d) => d.trim().replace(/^@/, '')).filter((d) => d && d !== '*'),
     email: {
       provider: text('EMAIL_PROVIDER').toLowerCase(),
       from: text('EMAIL_FROM'),
