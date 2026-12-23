@@ -21,8 +21,8 @@ const hasStarted = (state) => state.registrations.some((r) => r.receiver.trim())
  *
  * `update(change)` is the only way to modify anything. Each change is a plain
  * function that edits a draft of the sheet's contents. The draft is saved only
- * if the sheet still matches what the draft was based on; if anything else has
- * changed it, the function runs again on the new contents.
+ * if the rows it changes still hold what the draft was based on; if not, the
+ * function runs again on the new contents.
  *
  * Zoho takes a second or so per call, so changes that arrive while one is
  * being saved wait and are then saved together.
@@ -68,7 +68,8 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
     const changedRows = [];
     for (let i = 0; i < Math.max(draft.registrations.length, before.registrations.length); i++) {
       const values = toRow(draft.registrations[i]);
-      if (JSON.stringify(values) !== JSON.stringify(toRow(before.registrations[i]))) changedRows.push({ row: i + 2, values });
+      const was = toRow(before.registrations[i]);
+      if (JSON.stringify(values) !== JSON.stringify(was)) changedRows.push({ row: i + 2, values, was });
     }
     const employeesChanged = JSON.stringify(draft.employees) !== JSON.stringify(before.employees);
     if (!changedRows.length && !employeesChanged) return before;
@@ -89,13 +90,15 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
       fromSheet(reply.state);
       return null;
     }
-    return remember({ ...draft, version: reply.version });
+    // The sheet as it is now: our changes plus anything another copy saved meanwhile.
+    return fromSheet(reply.state);
   }
 
   async function saveTogether(jobs) {
     let failures = 0;
     if (jobs.some((job) => job.notBefore > cachedAt)) cache = null;
     let fresh = !cache;
+    let uncertain = false; // the last save failed, so it may or may not have reached the sheet
     for (let attempt = 0; attempt < 8; attempt++) {
       try {
         const before = cache ?? await load();
@@ -103,7 +106,7 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
         followList(draft);
         const outcomes = jobs.map((job) => {
           try {
-            return { value: job.change(draft) };
+            return { value: job.change(draft, { uncertain }) };
           } catch (error) {
             return { error };
           }
@@ -122,6 +125,7 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
         // The save may or may not have reached the sheet, so look again.
         cache = null;
         fresh = true;
+        uncertain = true;
         if (++failures > 2) throw error;
         await new Promise((resolve) => { setTimeout(resolve, 400 * failures); });
       }
@@ -155,8 +159,9 @@ export function createStore(callSheet, { seedEmployees = [] } = {}) {
 
   return {
     /**
-     * `change(draft)` must be synchronous, and must throw before editing the
-     * draft rather than after. It may run more than once.
+     * `change(draft, { uncertain })` must be synchronous, and must throw before
+     * editing the draft rather than after. It may run more than once; uncertain
+     * says the previous run's save failed and may still have reached the sheet.
      */
     update: (change) => enqueue(change),
     /** The current contents, at most `maxAgeMs` old. */

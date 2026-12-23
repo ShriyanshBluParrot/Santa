@@ -225,6 +225,16 @@ test('two copies of the server (as on Vercel) drawing at once never clash', asyn
   ]);
   assert.equal(onA.status, 200);
   assert.equal(onFresh.body.error, 'already_drawn');
+  // A copy that hasn't seen the newest draw yet never shows it to another device,
+  // even with the same phone and email.
+  const late = await startApp(t, { employees: ROSTER.slice(0, 4) });
+  await late.store.read();
+  const other = await startApp(t, { zoho: late.zoho, employees: ROSTER.slice(0, 4) });
+  await other.store.read(); // "other" now holds a view without the next draw
+  assert.equal((await late.draw(person(ROSTER[0].name, 1))).status, 200);
+  const copycat = await other.draw(person(ROSTER[0].name, 1, { deviceKey: 'someone-elses-device' }));
+  assert.equal(copycat.status, 409);
+  assert.equal(copycat.body.receiver, undefined);
   // A third copy, started later, agrees on everything and refuses repeats.
   const c = await startApp(t, { zoho });
   assert.equal((await c.draw(person('Kunal', 99))).body.error, 'already_drawn');
@@ -358,7 +368,8 @@ test('the Zoho client refuses stale saves and changes to an existing assignment'
   const { version } = (await sheet.call({ action: 'read' })).state;
   const saved = await sheet.call({ action: 'commit', version, registrations: [row('Asha', 'Bimal')] });
   assert.equal((await sheet.call({ action: 'commit', version, registrations: [row('Chitra', 'Bimal')] })).conflict, true);
-  await assert.rejects(sheet.call({ action: 'commit', version: saved.version, registrations: [row('Asha', 'Chitra')] }), /never be changed/);
+  const changeIt = { ...row('Asha', 'Chitra'), was: row('Asha', 'Bimal').values };
+  await assert.rejects(sheet.call({ action: 'commit', version: saved.version, registrations: [changeIt] }), /never be changed/);
   assert.equal(zoho.tab('Sheet1')[1][3], 'Bimal');
 });
 

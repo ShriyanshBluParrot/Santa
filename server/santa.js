@@ -93,7 +93,8 @@ export function createSanta(store, { defaultCountry, drawSecret }) {
       }
       const device = createHash('sha256').update(deviceKey).digest('hex');
 
-      return store.update((draft) => {
+      let tried = null; // the row this request tried to save
+      const result = await store.update((draft, { uncertain }) => {
         const people = takingPart(draft);
         const me = findEmployee(people, name);
         if (!me) {
@@ -109,7 +110,9 @@ export function createSanta(store, { defaultCountry, drawSecret }) {
         if (mine) {
           // The same submission from the same browser tab, for example after the
           // connection dropped, shows the same result again.
-          if (devices.get(myKey) === device && mine.email === myEmail && samePhone(mine.phone)) {
+          // Or this request's own save, whose reply was lost: the row is exactly what it wrote.
+          const ownLostSave = uncertain && tried === JSON.stringify(Object.values(mine));
+          if ((devices.get(myKey) === device || ownLostSave) && mine.email === myEmail && samePhone(mine.phone)) {
             return { name: me.name, receiver: mine.receiver, receiverTeam: teamOf(mine.receiver) };
           }
           throw new AppError(
@@ -140,9 +143,13 @@ export function createSanta(store, { defaultCountry, drawSecret }) {
           phone: myPhone, email: myEmail, receiver: receiver.name,
           registeredAt: localTime(), assignmentStatus: 'Assigned', emailStatus: 'Sending',
         });
-        devices.set(myKey, device);
+        tried = JSON.stringify(Object.values(me));
         return { name: me.name, receiver: receiver.name, receiverTeam: teamOf(receiver.name) };
       });
+      // Only once it is saved: a draft can be thrown away and run again, and a
+      // device remembered from a discarded draft would be shown the result.
+      devices.set(nameKey(result.name), device);
+      return result;
     },
 
     /** Sends only to the address already on file, and the reply never says whether it matched. */

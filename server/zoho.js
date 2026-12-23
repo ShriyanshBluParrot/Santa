@@ -183,7 +183,13 @@ export function createZohoSheet(settings, options = {}) {
 
   async function commit({ version, registrations: changes = [], employees, fresh = false }) {
     const current = !fresh && known && now() - known.at <= trustMs ? known : await read({ rowsOnly: fresh === 'rows' });
-    if (current.version !== version) return { ok: true, conflict: true, state: stateOf(current) };
+    // Setting the rows up again, or changing the employee list, needs the whole
+    // sheet unchanged. Anything else only needs its own rows unchanged, so copies
+    // of the server busy with other people's rows don't hold each other up.
+    const stale = fresh === 'all' || employees
+      ? current.version !== version
+      : changes.some(({ row, was = [] }) => essentials(current.registrations[row - 2]) !== essentials(was));
+    if (stale) return { ok: true, conflict: true, state: stateOf(current) };
 
     const rows = current.registrations.map((row) => [...row]);
     for (const { row, values } of changes) {
@@ -218,7 +224,7 @@ export function createZohoSheet(settings, options = {}) {
       list = employees.map((row) => row.map(String));
     }
     known = { registrations: rows, employees: list, version: versionOf(rows, list), at: now() };
-    return { ok: true, version: known.version };
+    return { ok: true, version: known.version, state: stateOf(known) };
   }
 
   return {
@@ -250,8 +256,12 @@ export function createZohoSheet(settings, options = {}) {
  * not look like somebody else editing the sheet.
  */
 function versionOf(registrations, employees) {
-  const essentials = registrations.map((row) => [row[0], row[2], row[3], row[6]]);
-  return createHash('sha256').update(JSON.stringify([essentials, employees])).digest('base64url');
+  return createHash('sha256').update(JSON.stringify([registrations.map(essentials), employees])).digest('base64url');
+}
+
+/** What the app relies on in a row: name, email, person drawn and email status. */
+function essentials(row = []) {
+  return JSON.stringify([row[0] ?? '', row[2] ?? '', row[3] ?? '', row[6] ?? '']);
 }
 
 /** Row numbers grouped into runs of neighbours: [2, 3, 4, 9] -> [[2, 4], [9, 9]]. */
