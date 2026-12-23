@@ -143,8 +143,9 @@ export function createApp({ santa, config, delivery, sendEmail = null, backgroun
   });
 
   admin.post('/employees/remove', async (req, res) => {
-    await santa.removeEmployee(req.body?.name);
-    res.json({ ok: true });
+    const { redraw } = await santa.removeEmployee(req.body?.name);
+    if (redraw) delivery.forget(redraw); // their next email starts from scratch
+    res.json({ ok: true, redraw: Boolean(redraw) });
   });
 
   admin.post('/resend', async (req, res) => {

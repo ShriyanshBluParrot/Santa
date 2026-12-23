@@ -244,11 +244,14 @@ onConfirm($('email-dialog'), async () => {
 function openRemove(name) {
   selected = name;
   $('remove-title').textContent = `Remove ${name} from Secret Santa?`;
+  $('remove-note').textContent = data?.started
+    ? 'They won’t be able to draw. If someone has already drawn their name, that draw is cleared: ask that person to fill in the form again to get a new name. Everyone else keeps their person. This can’t be undone.'
+    : 'They won’t be able to draw a name, and nobody will draw theirs. You can add them back later.';
   $('remove-dialog').showModal();
 }
 onConfirm($('remove-dialog'), async () => {
-  await post('/employees/remove', { name: selected });
-  return `${selected} was removed.`;
+  const { redraw } = await post('/employees/remove', { name: selected });
+  return redraw ? `${selected} was removed. The person who had their name can now fill in the form again.` : `${selected} was removed.`;
 });
 
 refresh();

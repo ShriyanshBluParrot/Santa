@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { SHEET_COLUMNS } from './store.js';
+import { REMOVED, SHEET_COLUMNS } from './store.js';
 
 const EMPLOYEES_TAB = 'Employees';
 const EMPLOYEE_HEADERS = ['Name', 'Designation'];
@@ -222,13 +222,20 @@ export function createZohoSheet(settings, options = {}) {
     if (stale) return { ok: true, conflict: true, state: stateOf(current) };
 
     const rows = current.registrations.map((row) => [...row]);
+    const changedAssignments = [];
     for (const { row, values } of changes) {
       const old = rows[row - 2];
-      if (old?.[3] && (old[0] !== values[0] || old[3] !== values[3])) {
-        throw new Error('An existing assignment can never be changed.');
-      }
+      if (old?.[3] && (old[0] !== values[0] || old[3] !== values[3])) changedAssignments.push({ old, values });
       while (rows.length < row - 1) rows.push(Array(SHEET_COLUMNS.length).fill(''));
       rows[row - 2] = values.map((value) => String(value ?? ''));
+    }
+    // An assignment never changes, except to clear a draw of a person who was
+    // taken out of the game (whose row stays, marked removed).
+    const removed = new Set(rows.filter((r) => r[5] === REMOVED && !r[3]).map((r) => r[0]));
+    for (const { old, values } of changedAssignments) {
+      if (old[0] !== values[0] || values[3] || !removed.has(old[3])) {
+        throw new Error('An existing assignment can never be changed.');
+      }
     }
 
     known = null; // until the writes below have all succeeded

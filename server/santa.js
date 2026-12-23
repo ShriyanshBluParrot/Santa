@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
-import { pairing } from './draw.js';
+import { pairing, withoutPeople } from './draw.js';
 import { AppError } from './errors.js';
 import { cleanText, nameKey } from './roster.js';
+import { NOT_DRAWN, REMOVED } from './store.js';
 
 const EMAIL_PATTERN = /^[a-z0-9][a-z0-9._%+'-]*@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
 const RESEND_COOLDOWN_MS = 2 * 60_000;
@@ -39,6 +40,7 @@ const drawn = (state) => state.registrations.filter((r) => r.receiver.trim());
 /** Everyone taking part: one row each. Fixed once the first person draws. */
 const takingPart = (state) => state.registrations.filter((r) => r.name.trim());
 const drawStarted = (state) => drawn(state).length > 0;
+const isRemoved = (row) => row.assignmentStatus === REMOVED;
 const DRAW_STARTED = 'People have already started drawing, so the list can’t change any more.';
 
 /**
@@ -87,6 +89,19 @@ function fixedPairs(people, pairs = []) {
 }
 
 export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: setPairs = [], emailDomains = [] }) {
+  /** Who gives to whom: worked out from everyone on the list, then with removed people taken out. */
+  const pairsFor = (people, fixed) => withoutPeople(
+    pairing(people.map((r) => nameKey(r.name)), drawSecret, fixed) ?? new Map(),
+    people.filter(isRemoved).map((r) => nameKey(r.name)),
+  );
+  const setPairsFor = (people) => {
+    try {
+      return fixedPairs(people, setPairs);
+    } catch (err) {
+      console.error(`FIXED_PAIRS can't be used: ${err.message}.`);
+      throw new AppError(409, 'draw_setup', 'The draw isn’t set up correctly. Please tell the organiser.');
+    }
+  };
   // Remembered only while the server runs. Losing them costs nothing important:
   // the assignment itself is in the sheet and in the person's email.
   const devices = new Map();
@@ -112,6 +127,9 @@ export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: set
         throw new AppError(409, 'joined_late', 'You were added after the draw started, so you can’t join this one. Please tell the organiser.', { field: 'name' });
       }
       throw new AppError(422, 'unknown_name', 'That name isn’t on the employee list. Check the spelling, use your full name, or ask the organiser.', { field: 'name' });
+    }
+    if (isRemoved(me)) {
+      throw new AppError(409, 'removed', 'You’re not taking part in this Secret Santa. If that’s a mistake, please talk to the organiser.', { field: 'name' });
     }
     if (!me.receiver) {
       if (drawn(state).some((r) => r.email.trim().toLowerCase() === myEmail)) {
@@ -176,14 +194,8 @@ export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: set
           throw alreadyDrawn(mine, myEmail);
         }
 
-        let fixed;
-        try {
-          fixed = fixedPairs(people, setPairs);
-        } catch (err) {
-          console.error(`FIXED_PAIRS can't be used: ${err.message}.`);
-          throw new AppError(409, 'draw_setup', 'The draw isn’t set up correctly. Please tell the organiser.');
-        }
-        const receiverKey = pairing(people.map((r) => nameKey(r.name)), drawSecret, fixed)?.get(myKey);
+        const fixed = setPairsFor(people);
+        const receiverKey = pairsFor(people, fixed).get(myKey);
         const receiver = people.find((r) => nameKey(r.name) === receiverKey);
         if (!receiver) {
           throw new AppError(409, 'nobody_left', 'There’s no name left that you could draw. Please tell the organiser.');
@@ -246,13 +258,46 @@ export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: set
       });
     },
 
+    /**
+     * Before the first draw, takes the person off the list. After it, takes them
+     * out of the game without changing anyone else's pair: their row stays,
+     * marked removed. Whoever had already drawn their name has that draw cleared,
+     * and drawing again gives them the removed person's person.
+     * Returns whose draw was cleared, if anyone's.
+     */
     async removeEmployee(name) {
       const key = nameKey(name);
-      await store.update((draft) => {
-        const person = draft.employees.find((e) => nameKey(e.name) === key);
-        if (!person) throw new AppError(404, 'not_found', 'That employee is no longer on the list.');
-        if (drawStarted(draft)) throw new AppError(409, 'draw_started', DRAW_STARTED);
-        draft.employees = draft.employees.filter((e) => e !== person);
+      return store.update((draft) => {
+        if (!drawStarted(draft)) {
+          const person = draft.employees.find((e) => nameKey(e.name) === key);
+          if (!person) throw new AppError(404, 'not_found', 'That employee is no longer on the list.');
+          draft.employees = draft.employees.filter((e) => e !== person);
+          return { redraw: null };
+        }
+        const people = takingPart(draft);
+        const me = people.find((r) => nameKey(r.name) === key);
+        if (!me || isRemoved(me)) throw new AppError(404, 'not_found', 'That person is no longer in the game.');
+        if (me.receiver) {
+          throw new AppError(409, 'already_drew', `${me.name} has already drawn a name, so they can’t be removed now.`);
+        }
+        const fixed = setPairsFor(people);
+        if (fixed.some((pair) => pair.includes(key))) {
+          throw new AppError(409, 'in_set_pairs', `${me.name} is in one of the set pairs, so they can’t be removed.`);
+        }
+        const pairs = pairsFor(people, fixed);
+        const next = pairs.get(key);
+        const giverKey = [...pairs].find(([, receiver]) => receiver === key)?.[0];
+        if (!next || !giverKey || next === giverKey) {
+          throw new AppError(409, 'cannot_remove', `Removing ${me.name} would leave someone with nobody to gift, so they can’t be removed.`);
+        }
+        const giver = people.find((r) => nameKey(r.name) === giverKey);
+        me.assignmentStatus = REMOVED;
+        if (!giver.receiver) return { redraw: null }; // when they draw, they get the new person
+        if (nameKey(giver.receiver) !== key) {
+          throw new AppError(409, 'draw_changed', 'The draw was changed after it started, so it can’t go on safely.');
+        }
+        Object.assign(giver, { phone: '', email: '', receiver: '', registeredAt: '', assignmentStatus: NOT_DRAWN, emailStatus: '' });
+        return { redraw: giver.name };
       });
     },
 
@@ -265,13 +310,13 @@ export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: set
       const byName = new Map(inOrder.map(({ r }, order) => [nameKey(r.name), { ...r, order }]));
       const teams = new Map((state.employees ?? []).map((e) => [nameKey(e.name), e.team]));
       // Before the first draw the rows follow the employee list; after it, the rows are who takes part.
-      const list = started ? takingPart(state).map((r) => ({ name: r.name, team: teams.get(nameKey(r.name)) ?? '' })) : state.employees ?? [];
+      const list = started ? takingPart(state).filter((r) => !isRemoved(r)).map((r) => ({ name: r.name, team: teams.get(nameKey(r.name)) ?? '' })) : state.employees ?? [];
       const people = list.map(({ name, team }) => {
         const { receiver, ...registration } = byName.get(nameKey(name)) ?? {};
         return {
           name,
           team,
-          removable: !started,
+          removable: !started || !receiver,
           registration: receiver ? { ...registration, ...(withPairs && { receiver }) } : null,
         };
       });

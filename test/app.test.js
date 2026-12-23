@@ -5,9 +5,10 @@ import { readSheet } from 'read-excel-file/node';
 import writeExcelFile from 'write-excel-file/node';
 import { createApp } from '../server/app.js';
 import { createDelivery } from '../server/delivery.js';
-import { parseRosterText } from '../server/roster.js';
+import { pairing } from '../server/draw.js';
+import { nameKey, parseRosterText } from '../server/roster.js';
 import { createSanta } from '../server/santa.js';
-import { NOT_DRAWN, SHEET_COLUMNS, createStore } from '../server/store.js';
+import { NOT_DRAWN, REMOVED, SHEET_COLUMNS, createStore } from '../server/store.js';
 import { createZohoSheet } from '../server/zoho.js';
 import { FAKE_SETTINGS, createFakeZoho } from './fake-zoho.js';
 
@@ -237,6 +238,102 @@ test('pairs set by the organiser are kept, and everyone else is drawn as usual',
   assert.equal((await broken.draw(person('Kunal', 1))).body.error, 'draw_setup', 'a set pair with an unknown name stops the draw');
 });
 
+/** The planned pairs, and someone who can be taken out: not in a set pair, and not in a two-person swap. */
+function removalPlan(fixedPairs) {
+  const plan = pairing(ROSTER.map((e) => nameKey(e.name)), DRAW_SECRET, fixedPairs.map(([g, r]) => [nameKey(g), nameKey(r)]));
+  const nameOf = new Map(ROSTER.map((e) => [nameKey(e.name), e.name]));
+  const inSetPairs = new Set(fixedPairs.flat().map(nameKey));
+  const giverOf = (key) => [...plan].find(([, receiver]) => receiver === key)[0];
+  const goneKey = [...nameOf.keys()].find((key) => !inSetPairs.has(key) && giverOf(key) !== plan.get(key));
+  return {
+    gone: nameOf.get(goneKey), giver: nameOf.get(giverOf(goneKey)), next: nameOf.get(plan.get(goneKey)),
+    planned: (name) => nameOf.get(plan.get(nameKey(name))),
+    index: (name) => ROSTER.findIndex((e) => e.name === name),
+  };
+}
+
+test('someone can be taken out mid-draw: only the person who had their name draws again', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const fixedPairs = [['Aarushi Malhotra', 'Shriyansh'], ['Shriyansh', 'Khushi Tiwari'], ['Nimish', 'Palak'], ['Palak', 'Nimish']];
+  const sent = [];
+  const app = await startApp(t, { fixedPairs, sendEmail: async (to, message) => { sent.push({ to, ...message }); } });
+  const { gone, giver, next, planned, index } = removalPlan(fixedPairs);
+  const sheetRow = (name) => app.zoho.tab('Sheet1').find((r) => r[0] === name);
+
+  // The person who has their name has drawn, and so have a few others.
+  const early = [giver, ...ROSTER.map((e) => e.name).filter((n) => n !== gone && n !== giver).slice(0, 5)];
+  for (const name of early) assert.equal((await app.draw(person(name, index(name)))).status, 200);
+  await app.settle();
+  assert.equal(sheetRow(giver)[3], gone);
+
+  await app.signIn();
+  const removed = await app.call('POST', '/api/admin/employees/remove', { name: gone });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.redraw, true);
+  assert.deepEqual(sheetRow(gone).slice(3, 6), ['', '', REMOVED]);
+  assert.deepEqual(sheetRow(giver).slice(0, 6), [giver, '', '', '', '', NOT_DRAWN], 'their draw is cleared');
+  assert.ok(!sheetRow(giver)[6]);
+
+  // Later they fill in the form again, with the same details, and get the removed person's person.
+  t.mock.timers.tick(31_000);
+  const again = await app.draw(person(giver, index(giver)));
+  assert.deepEqual([again.status, again.body.receiver], [200, next]);
+  await app.settle();
+  assert.equal(sheetRow(giver)[6], 'Sent');
+  assert.equal(sent.filter((m) => m.to === person(giver, index(giver)).email).length, 2, 'the first email, then the new one');
+
+  // They can't draw, and can't be removed twice.
+  const refused = await app.draw(person(gone, index(gone)));
+  assert.deepEqual([refused.status, refused.body.error], [409, 'removed']);
+  assert.equal((await app.call('POST', '/api/admin/employees/remove', { name: gone })).status, 404);
+
+  // Everyone else draws exactly the person they would have drawn anyway.
+  const rest = ROSTER.map((e) => e.name).filter((n) => n !== gone && !early.includes(n));
+  const results = await Promise.all(rest.map((name) => app.draw(person(name, index(name)))));
+  assert.deepEqual([...new Set(results.map((r) => r.status))], [200]);
+  assertPerfectDraw(app.rows(), SIZE - 1);
+  for (const r of app.rows()) {
+    assert.notEqual(r[3], gone);
+    if (r[0] !== giver) assert.equal(r[3], planned(r[0]), `${r[0]} keeps their person`);
+  }
+  const overview = await app.call('GET', '/api/admin/overview');
+  assert.equal(overview.body.people.length, SIZE - 1);
+  assert.ok(!overview.body.people.some((p) => p.name === gone));
+
+  const drewAlready = await app.call('POST', '/api/admin/employees/remove', { name: giver });
+  assert.deepEqual([drewAlready.status, drewAlready.body.error], [409, 'already_drew']);
+});
+
+test('if the person who has their name hasn’t drawn yet, they simply draw the new person', async (t) => {
+  const sent = [];
+  const app = await startApp(t, { sendEmail: async (to, message) => { sent.push(message.subject); } });
+  const { gone, giver, next, index } = removalPlan([]);
+  const other = ROSTER.map((e) => e.name).find((n) => n !== gone && n !== giver);
+  assert.equal((await app.draw(person(other, index(other)))).status, 200);
+  await app.signIn();
+  const removed = await app.call('POST', '/api/admin/employees/remove', { name: gone });
+  assert.deepEqual([removed.status, removed.body.redraw], [200, false]);
+  const drew = await app.draw(person(giver, index(giver)));
+  assert.equal(drew.body.receiver, next);
+  await app.settle();
+  assert.ok(!sent.some((subject) => /Change/.test(subject)), 'nobody needed a change email');
+});
+
+test('a draw can only be cleared when the person drawn was taken out of the game', async () => {
+  const zoho = createFakeZoho();
+  const sheet = createZohoSheet(FAKE_SETTINGS, { fetch: zoho.fetch, perMinute: Infinity });
+  const asha = ['Asha', '1', 'a@b.co', 'Bimal', 'now', 'Assigned', 'Sent'];
+  const bimal = ['Bimal', '', '', '', '', NOT_DRAWN, ''];
+  const cleared = ['Asha', '', '', '', '', NOT_DRAWN, ''];
+  const { version } = (await sheet.call({ action: 'read' })).state;
+  await sheet.call({ action: 'commit', version, registrations: [{ row: 2, values: asha }, { row: 3, values: bimal }] });
+  const clearAsha = { row: 2, values: cleared, was: asha };
+  await assert.rejects(sheet.call({ action: 'commit', registrations: [clearAsha] }), /never be changed/);
+  await assert.rejects(sheet.call({ action: 'commit', registrations: [{ ...clearAsha, values: [...asha.slice(0, 3), 'Chitra', ...asha.slice(4)] }, { row: 3, values: [...bimal.slice(0, 5), REMOVED, ''], was: bimal }] }), /never be changed/, 'never swapped for someone else directly');
+  await sheet.call({ action: 'commit', registrations: [clearAsha, { row: 3, values: [...bimal.slice(0, 5), REMOVED, ''], was: bimal }] });
+  assert.deepEqual(zoho.tab('Sheet1').slice(1, 3).map((r) => r.slice(0, 6)), [cleared.slice(0, 6), ['Bimal', '', '', '', '', REMOVED]]);
+});
+
 test('if Zoho’s reply is lost after saving, the person still sees the name that was saved', async (t) => {
   t.mock.method(console, 'error', () => {});
   const app = await startApp(t);
@@ -418,9 +515,9 @@ test('the admin can paste, upload and remove names until the first draw', async 
   assert.deepEqual(app.zoho.tab('Sheet1').slice(1).map((r) => r[0]), ['Asha Rao', 'Bimal', 'Rao, Chitra'], 'and from the rows');
 
   await app.draw(person('Asha Rao', 1));
-  assert.equal((await remove('Bimal')).body.error, 'draw_started');
+  assert.equal((await remove('Asha Rao')).body.error, 'already_drew');
   assert.equal((await app.call('POST', '/api/admin/employees', { text: 'Esha' })).body.error, 'draw_started');
-  assert.equal((await people()).filter((p) => p.removable).length, 0);
+  assert.deepEqual((await people()).filter((p) => p.removable).map((p) => p.name), ['Bimal', 'Rao, Chitra'], 'after the first draw, only people who haven’t drawn');
   for (const [i, name] of ['Bimal', 'Rao, Chitra'].entries()) assert.equal((await app.draw(person(name, i + 2))).status, 200);
   assertPerfectDraw(app.rows(), 3);
 });

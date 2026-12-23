@@ -58,3 +58,21 @@ function shuffle(items, random) {
     [items[i], items[j]] = [items[j], items[i]];
   }
 }
+
+/**
+ * Takes people out of a finished pairing without touching anyone else's pair:
+ * whoever gave to a removed person gives to the person they would have given to.
+ * A giver left with nobody (the removed person gave back to them) is dropped.
+ */
+export function withoutPeople(pairs, removed = []) {
+  const result = new Map(pairs);
+  for (const gone of removed) {
+    const next = result.get(gone);
+    const giver = [...result].find(([, receiver]) => receiver === gone)?.[0];
+    result.delete(gone);
+    if (giver === undefined) continue;
+    if (next === undefined || next === giver) result.delete(giver);
+    else result.set(giver, next);
+  }
+  return result;
+}

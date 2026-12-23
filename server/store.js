@@ -5,6 +5,8 @@ export const SHEET_COLUMNS = [
   'Registration Date & Time', 'Assignment Status', 'Email Delivery Status',
 ];
 export const NOT_DRAWN = 'Not drawn yet';
+/** A row the organiser took out after drawing started. It stays in the sheet so nobody else's pair changes. */
+export const REMOVED = 'Removed from the game';
 const FIELDS = ['name', 'phone', 'email', 'receiver', 'registeredAt', 'assignmentStatus', 'emailStatus'];
 const toRow = (registration) => FIELDS.map((field) => registration?.[field] ?? '');
 const notDrawn = (name) => ({ name, phone: '', email: '', receiver: '', registeredAt: '', assignmentStatus: NOT_DRAWN, emailStatus: '' });
