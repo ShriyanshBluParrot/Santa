@@ -21,12 +21,19 @@ const person = (name, n, extra = {}) => ({
 });
 
 /** The real app and real Zoho client on a spare port, with a pretend Zoho and fake email. No test can reach a real person. */
-async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employees = ROSTER } = {}) {
-  const config = { production: false, trustProxy: 0, adminPassword: ADMIN_PASSWORD, drawSecret: DRAW_SECRET, defaultCountry: 'IN', email: { provider: sendEmail ? 'smtp' : '' } };
+async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employees = ROSTER, fixedPairs = [] } = {}) {
+  const config = { production: false, trustProxy: 0, adminPassword: ADMIN_PASSWORD, drawSecret: DRAW_SECRET, fixedPairs, defaultCountry: 'IN', email: { provider: sendEmail ? 'smtp' : '' } };
   const sheet = createZohoSheet(FAKE_SETTINGS, { fetch: zoho.fetch, perMinute: Infinity });
   const store = createStore(sheet.call, { seedEmployees: employees });
   const delivery = createDelivery(store, sendEmail);
-  const app = createApp({ santa: createSanta(store, config), config, delivery });
+  // Code emails are kept here; the test's own sendEmail sees only assignment emails.
+  const codes = new Map();
+  const mailer = sendEmail && (async (to, message) => {
+    const code = message.subject.match(/code: (\d{6})/)?.[1];
+    if (code) codes.set(to, code);
+    else await sendEmail(to, message);
+  });
+  const app = createApp({ santa: createSanta(store, config), config, delivery, sendEmail: mailer });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   let cookie = '';
@@ -43,9 +50,16 @@ async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employee
     const isJson = response.headers.get('content-type')?.includes('json');
     return { status: response.status, headers: response.headers, body: isJson ? await response.json() : Buffer.from(await response.arrayBuffer()) };
   }
+  /** Both steps, as the page does them: ask for a code, then draw with it. */
+  async function draw(who) {
+    const asked = await call('POST', '/api/code', who);
+    if (asked.status !== 200) return asked;
+    if (!asked.body.needed) return call('POST', '/api/register', who);
+    const email = String(who.email).trim().toLowerCase();
+    return call('POST', '/api/register', { ...who, token: asked.body.token, code: codes.get(email) });
+  }
   return {
-    zoho, sheet, store, delivery, call,
-    draw: (who) => call('POST', '/api/register', who),
+    zoho, sheet, store, delivery, call, codes, draw,
     signIn: () => call('POST', '/api/admin/login', { password: ADMIN_PASSWORD }),
     /** Rows of people who have drawn. */
     rows: () => zoho.tab('Sheet1').slice(1).filter((r) => r[3]),
@@ -95,7 +109,7 @@ test('everyone pressing the button together: one unique person, row and email ea
 
 test('one person hammering the button gets exactly one assignment', async (t) => {
   const app = await startApp(t);
-  const same = await Promise.all(Array.from({ length: 10 }, () => app.draw(person('Kunal', 1))));
+  const same = await Promise.all(Array.from({ length: 10 }, () => app.call('POST', '/api/register', person('Kunal', 1))));
   assert.equal(new Set(same.map((r) => r.body.receiver)).size, 1, 'retries from the same tab show the same name');
 
   const other = await app.draw(person('Kunal', 1, { deviceKey: 'some-other-device-key' }));
@@ -162,6 +176,52 @@ test('bad details are refused with a message for the right field', async (t) => 
   assert.equal(await field({ email: '=cmd@company.com' }), 'email');
   assert.equal((await app.draw({ name: ['x'], phone: {}, email: 5 })).status, 422);
   assert.equal((await app.call('POST', '/api/register')).status, 422);
+  assert.equal((await app.call('POST', '/api/code')).status, 422);
+});
+
+test('with email on, everyone proves their address with a one-time code first', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const sent = [];
+  const app = await startApp(t, { sendEmail: async (to) => { sent.push(to); } });
+  const riya = person('Riya', 1);
+  const register = (extra) => app.call('POST', '/api/register', { ...riya, ...extra });
+
+  assert.equal((await register({})).body.error, 'no_code', 'no drawing without a code');
+  const asked = await app.call('POST', '/api/code', riya);
+  assert.equal(asked.status, 200);
+  assert.equal(asked.body.needed, true);
+  const code = app.codes.get('person1@example.com');
+  assert.match(code, /^\d{6}$/);
+  assert.ok(!JSON.stringify(asked.body).includes(code), 'the page never gets the code itself');
+  assert.equal((await app.call('POST', '/api/code', riya)).body.error, 'code_wait', 'one code per half minute');
+
+  const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, '0');
+  assert.equal((await register({ token: asked.body.token, code: wrong })).body.error, 'bad_code');
+  assert.equal((await register({ token: asked.body.token, code, email: 'person2@example.com' })).body.error, 'no_code', 'a code only works for its address');
+  assert.equal(app.rows().length, 0);
+  t.mock.timers.tick(11 * 60_000);
+  assert.equal((await register({ token: asked.body.token, code })).body.error, 'code_expired');
+
+  const fresh = await app.call('POST', '/api/code', riya);
+  const drew = await register({ token: fresh.body.token, code: app.codes.get('person1@example.com') });
+  assert.equal(drew.status, 200);
+  assert.ok(drew.body.receiver);
+  assert.equal((await app.call('POST', '/api/code', riya)).body.error, 'already_drawn', 'no code is sent to someone who has drawn');
+  assert.equal((await app.call('POST', '/api/code', person('Riya', 2, { name: 'Priya Sharma' }))).body.error, 'unknown_name');
+});
+
+test('pairs set by the organiser are kept, and everyone else is drawn as usual', async (t) => {
+  const fixedPairs = [['Aarushi Malhotra', 'Shriyansh'], ['Shriyansh', 'Khushi Tiwari'], ['Nimish', 'Palak'], ['palak', 'NIMISH']];
+  const app = await startApp(t, { fixedPairs });
+  const results = await Promise.all(ROSTER.map((e, i) => app.draw(person(e.name, i))));
+  assert.deepEqual([...new Set(results.map((r) => r.status))], [200]);
+  assertPerfectDraw(app.rows(), SIZE);
+  const gives = Object.fromEntries(app.rows().map((r) => [r[0], r[3]]));
+  assert.deepEqual([gives['Aarushi Malhotra'], gives.Shriyansh, gives.Nimish, gives.Palak], ['Shriyansh', 'Khushi Tiwari', 'Palak', 'Nimish']);
+
+  const broken = await startApp(t, { fixedPairs: [['Shriyansh', 'Someone Else']] });
+  t.mock.method(console, 'error', () => {});
+  assert.equal((await broken.draw(person('Kunal', 1))).body.error, 'draw_setup', 'a set pair with an unknown name stops the draw');
 });
 
 test('if Zoho’s reply is lost after saving, the person still sees the name that was saved', async (t) => {

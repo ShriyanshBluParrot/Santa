@@ -72,22 +72,84 @@ function oneLetterApart(a, b) {
   return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
 }
 
-export function createSanta(store, { defaultCountry, drawSecret }) {
+/** FIXED_PAIRS as name keys, after checking every name is on the list and nobody is used twice. */
+function fixedPairs(people, pairs = []) {
+  const keyOf = (typed) => {
+    const person = people.find((p) => nameKey(p.name) === nameKey(typed));
+    if (!person) throw new Error(`"${typed}" is not on the list`);
+    return nameKey(person.name);
+  };
+  const keys = pairs.map(([giver, receiver]) => [keyOf(giver), keyOf(receiver)]);
+  if (keys.some(([giver, receiver]) => giver === receiver)) throw new Error('someone is paired with themselves');
+  if (new Set(keys.map((pair) => pair[0])).size !== keys.length) throw new Error('someone gives twice');
+  if (new Set(keys.map((pair) => pair[1])).size !== keys.length) throw new Error('someone is given twice');
+  return keys;
+}
+
+export function createSanta(store, { defaultCountry, drawSecret, fixedPairs: setPairs = [] }) {
   // Remembered only while the server runs. Losing them costs nothing important:
   // the assignment itself is in the sheet and in the person's email.
   const devices = new Map();
   const lastResend = new Map();
 
+  function details({ name, phone, email }) {
+    if (!nameKey(name)) throw new AppError(422, 'no_name', 'Please enter your full name.', { field: 'name' });
+    const myPhone = cleanPhone(phone, defaultCountry);
+    const myEmail = cleanEmail(email);
+    const samePhone = (other) => phoneKey(other, defaultCountry) === phoneKey(myPhone, defaultCountry);
+    return { myPhone, myEmail, samePhone };
+  }
+
+  /** Finds this person's row, or says why they can't draw. Returns the row even if they have drawn. */
+  function examine(state, name, myEmail, samePhone) {
+    const people = takingPart(state);
+    const me = findEmployee(people, name);
+    if (!me) {
+      if (drawStarted(state) && findEmployee(state.employees ?? [], name)) {
+        throw new AppError(409, 'joined_late', 'You were added after the draw started, so you can’t join this one. Please tell the organiser.', { field: 'name' });
+      }
+      throw new AppError(422, 'unknown_name', 'That name isn’t on the employee list. Check the spelling, use your full name, or ask the organiser.', { field: 'name' });
+    }
+    if (!me.receiver) {
+      if (drawn(state).some((r) => r.email.trim().toLowerCase() === myEmail)) {
+        throw new AppError(409, 'email_used', 'This email address has already been used to draw a name.', { field: 'email' });
+      }
+      if (drawn(state).some((r) => samePhone(r.phone))) {
+        throw new AppError(409, 'phone_used', 'This phone number has already been used to draw a name.', { field: 'phone' });
+      }
+    }
+    return { me, people };
+  }
+
+  const alreadyDrawn = (mine, myEmail) => new AppError(
+    409, 'already_drawn',
+    `This name has already been used to draw. The result was sent to ${maskEmail(mine.email)}.`,
+    { canResend: mine.email === myEmail },
+  );
+
   return {
+    /** Before sending a code: the same checks as a draw, without drawing. Returns the cleaned email. */
+    async checkCanDraw(body = {}) {
+      const { myEmail, samePhone } = details(body);
+      const check = (state) => {
+        const { me } = examine(state, body.name, myEmail, samePhone);
+        if (me.receiver) throw alreadyDrawn(me, myEmail);
+      };
+      try {
+        check(await store.read(3000));
+      } catch (err) {
+        if (!(err instanceof AppError)) throw err;
+        check(await store.read()); // before refusing somebody, make sure it isn't because our copy is old
+      }
+      return myEmail;
+    },
+
     /**
      * Registers an employee and fills in their row. Who they give to comes from
      * the list and DRAW_SECRET alone, so every copy of the server agrees on it.
      */
     async register({ name, phone, email, deviceKey } = {}) {
-      if (!nameKey(name)) throw new AppError(422, 'no_name', 'Please enter your full name.', { field: 'name' });
-      const myPhone = cleanPhone(phone, defaultCountry);
-      const samePhone = (other) => phoneKey(other, defaultCountry) === phoneKey(myPhone, defaultCountry);
-      const myEmail = cleanEmail(email);
+      const { myPhone, myEmail, samePhone } = details({ name, phone, email });
       if (typeof deviceKey !== 'string' || deviceKey.length < 16) {
         throw new AppError(400, 'bad_request', 'Please refresh the page and try again.');
       }
@@ -95,14 +157,7 @@ export function createSanta(store, { defaultCountry, drawSecret }) {
 
       let tried = null; // the row this request tried to save
       const result = await store.update((draft, { uncertain }) => {
-        const people = takingPart(draft);
-        const me = findEmployee(people, name);
-        if (!me) {
-          if (drawStarted(draft) && findEmployee(draft.employees ?? [], name)) {
-            throw new AppError(409, 'joined_late', 'You were added after the draw started, so you can’t join this one. Please tell the organiser.', { field: 'name' });
-          }
-          throw new AppError(422, 'unknown_name', 'That name isn’t on the employee list. Check the spelling, use your full name, or ask the organiser.', { field: 'name' });
-        }
+        const { me, people } = examine(draft, name, myEmail, samePhone);
         const myKey = nameKey(me.name);
         const teamOf = (person) => draft.employees?.find((e) => nameKey(e.name) === nameKey(person))?.team ?? '';
 
@@ -115,20 +170,17 @@ export function createSanta(store, { defaultCountry, drawSecret }) {
           if ((devices.get(myKey) === device || ownLostSave) && mine.email === myEmail && samePhone(mine.phone)) {
             return { name: me.name, receiver: mine.receiver, receiverTeam: teamOf(mine.receiver) };
           }
-          throw new AppError(
-            409, 'already_drawn',
-            `This name has already been used to draw. The result was sent to ${maskEmail(mine.email)}.`,
-            { canResend: mine.email === myEmail },
-          );
-        }
-        if (drawn(draft).some((r) => r.email.trim().toLowerCase() === myEmail)) {
-          throw new AppError(409, 'email_used', 'This email address has already been used to draw a name.', { field: 'email' });
-        }
-        if (drawn(draft).some((r) => samePhone(r.phone))) {
-          throw new AppError(409, 'phone_used', 'This phone number has already been used to draw a name.', { field: 'phone' });
+          throw alreadyDrawn(mine, myEmail);
         }
 
-        const receiverKey = pairing(people.map((r) => nameKey(r.name)), drawSecret)?.get(myKey);
+        let fixed;
+        try {
+          fixed = fixedPairs(people, setPairs);
+        } catch (err) {
+          console.error(`FIXED_PAIRS can't be used: ${err.message}.`);
+          throw new AppError(409, 'draw_setup', 'The draw isn’t set up correctly. Please tell the organiser.');
+        }
+        const receiverKey = pairing(people.map((r) => nameKey(r.name)), drawSecret, fixed)?.get(myKey);
         const receiver = people.find((r) => nameKey(r.name) === receiverKey);
         if (!receiver) {
           throw new AppError(409, 'nobody_left', 'There’s no name left that you could draw. Please tell the organiser.');

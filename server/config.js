@@ -18,6 +18,8 @@ export function loadConfig(env = process.env) {
     trustProxy: Number(text('TRUST_PROXY', env.VERCEL ? '1' : '0')),
     adminPassword: text('ADMIN_PASSWORD'),
     drawSecret: text('DRAW_SECRET'),
+    // "Giver > Receiver; Giver > Receiver", full names as on the list
+    fixedPairs: text('FIXED_PAIRS').split(/[;\n]/).map((pair) => pair.trim()).filter(Boolean).map((pair) => pair.split('>').map((name) => name.trim())),
     defaultCountry: text('DEFAULT_COUNTRY', 'IN'),
     email: {
       provider: text('EMAIL_PROVIDER').toLowerCase(),
@@ -46,6 +48,9 @@ export function loadConfig(env = process.env) {
   const problems = [];
   if (config.adminPassword.length < 10) {
     problems.push('ADMIN_PASSWORD must be set and at least 10 characters long.');
+  }
+  if (config.fixedPairs.some((pair) => pair.length !== 2 || !pair[0] || !pair[1])) {
+    problems.push('FIXED_PAIRS must look like "Giver Name > Receiver Name; Another > Someone".');
   }
   if (config.drawSecret.length < 16) {
     problems.push('DRAW_SECRET must be set: 16+ random characters. It decides the pairs, so never change it once people have started drawing.');

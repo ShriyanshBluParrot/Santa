@@ -37,6 +37,25 @@ test('all valid pairings are equally likely', () => {
   assert.ok(chiSquare < 31, `chi-square ${chiSquare} (31 is about p = 0.0001 for 8 degrees of freedom)`);
 });
 
+test('without set pairs, the pairs are exactly those of the first version (a live draw depends on it)', () => {
+  assert.deepEqual([...pairing(['asha', 'bimal', 'chitra', 'deepa', 'esha', 'farid'], 'fixed-snapshot-key-123')], [
+    ['asha', 'bimal'], ['bimal', 'farid'], ['chitra', 'asha'], ['deepa', 'chitra'], ['esha', 'deepa'], ['farid', 'esha'],
+  ]);
+});
+
+test('set pairs are kept and the rest is a fair, complete pairing', () => {
+  const fixed = [['p1', 'p2'], ['p2', 'p3'], ['p7', 'p8'], ['p8', 'p7']];
+  for (let round = 0; round < 300; round++) {
+    const pairs = pairing(people(20), `round ${round}`, fixed);
+    for (const [giver, receiver] of fixed) assert.equal(pairs.get(giver), receiver);
+    assert.equal(pairs.size, 20);
+    assert.equal(new Set(pairs.values()).size, 20);
+    for (const [giver, receiver] of pairs) assert.notEqual(giver, receiver);
+  }
+  assert.equal(pairing(['a', 'b'], 'k', [['a', 'b']]).get('b'), 'a');
+  assert.equal(pairing(['a', 'b', 'c'], 'k', [['a', 'b'], ['b', 'a']]), null, 'c would be left with only themselves');
+});
+
 test('fewer than two people cannot be paired', () => {
   assert.equal(pairing([], 'k'), null);
   assert.equal(pairing(['a', 'a'], 'k'), null);

@@ -37,6 +37,27 @@ ${receiverTeam ? `<div style="font-size:15px;color:#4a6358;padding-top:6px;">${e
   return { subject, text, html };
 }
 
+/** The one-time code that proves the address belongs to the person drawing. */
+export function codeEmail(code, minutes) {
+  const subject = `🎅 Your Secret Santa code: ${code}`;
+  const text = `Your Secret Santa code is ${code}
+
+Type it on the page to see who you're gifting. It works for ${minutes} minutes.
+
+If you didn't ask for this, you can ignore this email.
+`;
+  const html = `<!doctype html>
+<html lang="en"><body style="margin:0;padding:0;background:#0d3b2c;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#0d3b2c"><tr><td align="center" style="padding:32px 16px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;background:#ffffff;border-radius:14px;overflow:hidden;font-family:'Trebuchet MS',Verdana,sans-serif;color:#17352b;">
+<tr><td align="center" bgcolor="#c22431" style="padding:22px 24px;border-bottom:6px solid #e6b54a;color:#ffffff;font-size:24px;font-weight:bold;">Secret Santa<div style="font-size:15px;font-weight:normal;padding-top:4px;">Blu Parrot Ventures</div></td></tr>
+<tr><td align="center" style="padding:28px 28px 6px;font-size:17px;line-height:1.6;">Your code is</td></tr>
+<tr><td align="center" style="padding:4px 28px 10px;"><div style="display:inline-block;font-size:36px;font-weight:bold;letter-spacing:8px;color:#c22431;border:2px dashed #e6b54a;border-radius:12px;padding:12px 22px;">${code}</div></td></tr>
+<tr><td align="center" style="padding:6px 28px 28px;font-size:15px;line-height:1.6;color:#4a6358;">Type it on the page to see who you’re gifting. It works for ${minutes} minutes.<br>If you didn’t ask for this, you can ignore this email.</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject, text, html };
+}
+
 /**
  * Returns `send(to, message)` for the configured provider, or null if email is
  * not set up yet. "Sent" means the provider accepted the message.

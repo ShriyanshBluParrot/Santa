@@ -8,14 +8,19 @@ import writeExcelFile from 'write-excel-file/node';
 import { ROOT } from './config.js';
 import { AppError } from './errors.js';
 import { parseRosterFile, parseRosterText } from './roster.js';
-import { localTime } from './santa.js';
+import { codeEmail } from './email.js';
+import { cleanEmail, localTime } from './santa.js';
 import { SHEET_COLUMNS } from './store.js';
+import { CODE_MINUTES, createVerifier } from './verify.js';
 
 const SESSION_HOURS = 12;
 const COOKIE = 'santa_admin';
 
-/** `background(promise)` keeps work going after the reply: Vercel's waitUntil there, nothing needed elsewhere. */
-export function createApp({ santa, config, delivery, background = () => {} }) {
+/**
+ * `background(promise)` keeps work going after the reply: Vercel's waitUntil there, nothing needed elsewhere.
+ * With `sendEmail`, everyone proves their email address with a one-time code before drawing.
+ */
+export function createApp({ santa, config, delivery, sendEmail = null, background = () => {} }) {
   const app = express();
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
@@ -37,7 +42,30 @@ export function createApp({ santa, config, delivery, background = () => {} }) {
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+  // Step 1: check the details, then email a one-time code.
+  const verifier = createVerifier(config.drawSecret);
+  const lastCode = new Map(); // email -> when a code was last sent by this copy
+  app.post('/api/code', limit(300), async (req, res) => {
+    const email = await santa.checkCanDraw(req.body);
+    if (!sendEmail) return res.json({ needed: false });
+    if (Date.now() - (lastCode.get(email) ?? 0) < 30_000) {
+      throw new AppError(429, 'code_wait', 'We just sent you a code. Please wait half a minute before asking for another.');
+    }
+    lastCode.set(email, Date.now());
+    const { code, token } = verifier.issue(email);
+    try {
+      await sendEmail(email, codeEmail(code, CODE_MINUTES));
+    } catch (err) {
+      lastCode.delete(email);
+      console.error('A code email failed:', err.message);
+      throw new AppError(502, 'code_not_sent', 'We couldn’t send a code to that address. Check it, or try again in a minute.', { field: 'email' });
+    }
+    res.set('cache-control', 'no-store').json({ needed: true, token, minutes: CODE_MINUTES });
+  });
+
+  // Step 2: with the right code, draw.
   app.post('/api/register', limit(300), async (req, res) => {
+    if (sendEmail) verifier.check(req.body?.token, req.body?.code, cleanEmail(req.body?.email));
     const result = await santa.register(req.body);
     res.set('cache-control', 'no-store').json({ ...result, emailOn: Boolean(config.email.provider) });
     background(delivery.kick(result.name));

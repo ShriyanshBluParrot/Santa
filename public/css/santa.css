@@ -69,6 +69,10 @@ input:focus { outline: 3px solid var(--gold); outline-offset: 0; border-color: v
 .note { padding-top: 4px; font-size: .92rem; line-height: 1.35; color: var(--ink-soft); }
 .bad .note { color: var(--berry-dark); font-weight: 500; }
 
+.code-sent { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: var(--frost); color: var(--pine-600); line-height: 1.4; }
+#code { font-size: 1.35rem; letter-spacing: .45em; text-align: center; font-variant-numeric: tabular-nums; }
+.code-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: .92rem; }
+input[readonly] { opacity: .7; }
 .problem { margin: 0 0 14px; padding: 12px 14px; border-radius: 8px; background: #fdf1f1; color: var(--berry-dark); font-weight: 500; line-height: 1.4; }
 .problem.good { background: var(--frost); color: var(--pine-600); }
 .link { padding: 6px 0 0; background: none; border: 0; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }

@@ -141,6 +141,13 @@
             <input id="email" name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" aria-describedby="email-note" placeholder="you@company.com">
             <p class="note" id="email-note" aria-live="polite"></p>
           </div>
+          <div class="field" data-field="code" id="code-field" hidden>
+            <p class="code-sent" id="code-sent" aria-live="polite"></p>
+            <label for="code">6-digit code from the email</label>
+            <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="code-note" placeholder="••••••">
+            <p class="note" id="code-note" aria-live="polite"></p>
+            <p class="code-actions"><button type="button" class="link" id="new-code">Send a new code</button><button type="button" class="link" id="change">Change my details</button></p>
+          </div>
           <div class="problem" id="problem" role="alert" hidden>
             <p id="problem-text"></p>
             <button type="button" class="link" id="resend" hidden>Email it to me again</button>

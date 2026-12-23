@@ -12,18 +12,29 @@ import { createHmac } from 'node:crypto';
  * until nobody holds their own name. Every valid pairing is equally likely, and
  * without the key nobody can work out the pairs from the list.
  *
+ * Pairs set by the organiser (FIXED_PAIRS) are kept as they are, and everyone
+ * else is shuffled among the names that are left.
+ *
  * @param {string[]} people  everyone taking part (duplicates are ignored)
  * @param {string} secret    DRAW_SECRET
- * @returns {Map<string, string>|null}  giver -> receiver, or null with fewer than two people
+ * @param {[string, string][]} fixed  giver -> receiver pairs that must be kept, already checked
+ * @returns {Map<string, string>|null}  giver -> receiver, or null if no valid pairing exists
  */
-export function pairing(people, secret) {
+export function pairing(people, secret, fixed = []) {
   const list = [...new Set(people)].sort();
   if (list.length < 2) return null;
-  const random = randomNumbers(secret, JSON.stringify(list));
-  const hat = [...list];
+  const pairs = new Map(fixed);
+  const given = new Set(pairs.values());
+  const givers = list.filter((person) => !pairs.has(person));
+  const hat = list.filter((person) => !given.has(person));
+  if (givers.length !== hat.length || (givers.length === 1 && givers[0] === hat[0])) return null;
+  // Without set pairs, exactly the numbers the first version used: changing them
+  // would change everyone's pairs in a draw that has already started.
+  const random = randomNumbers(secret, JSON.stringify(pairs.size ? [list, [...pairs].sort()] : list));
   // About e (2.7) shuffles are expected, whatever the size of the list.
-  do shuffle(hat, random); while (list.some((person, i) => person === hat[i]));
-  return new Map(list.map((person, i) => [person, hat[i]]));
+  if (givers.length) do shuffle(hat, random); while (givers.some((person, i) => person === hat[i]));
+  givers.forEach((person, i) => pairs.set(person, hat[i]));
+  return pairs;
 }
 
 /** Whole numbers below `n`, unbiased, from an endless HMAC stream: the same key and list always give the same numbers. */

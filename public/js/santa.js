@@ -2,7 +2,7 @@ import { burst, startSnow } from './effects.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('form');
-const inputs = { name: $('name'), phone: $('phone'), email: $('email') };
+const inputs = { name: $('name'), phone: $('phone'), email: $('email'), code: $('code') };
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 if (!calm) startSnow($('snow'));
@@ -49,7 +49,7 @@ function showProblem(text, { good = false, canResend = false } = {}) {
   $('resend').hidden = !canResend;
 }
 
-for (const field of ['name', 'phone', 'email']) inputs[field].addEventListener('input', () => setNote(field, ''));
+for (const field of ['name', 'phone', 'email', 'code']) inputs[field].addEventListener('input', () => setNote(field, ''));
 
 function missingDetail() {
   if (!inputs.name.value.trim()) return ['name', 'Please enter your full name.'];
@@ -58,36 +58,83 @@ function missingDetail() {
   return null;
 }
 
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  showProblem('');
-  const missing = missingDetail();
-  if (missing) {
-    setNote(missing[0], missing[1], true);
-    return inputs[missing[0]].focus();
-  }
+// Two steps: the details get a one-time code by email, and the code reveals the name.
+const button = $('submit');
+let token = null; // set once a code has been sent
 
-  const button = $('submit');
+function codeStep(on) {
+  $('code-field').hidden = !on;
+  for (const field of ['name', 'phone', 'email']) inputs[field].readOnly = on;
+  button.textContent = on ? 'Verify & Reveal' : 'Reveal My Secret Santa';
+  if (!on) token = null;
+}
+
+const details = () => ({ name: inputs.name.value, phone: inputs.phone.value, email: inputs.email.value });
+
+function showError(error) {
+  if (error.field && error.field !== 'code' && token) codeStep(false); // the details need fixing
+  if (error.field) {
+    setNote(error.field, error.message, true);
+    inputs[error.field].focus();
+  } else showProblem(error.message, error);
+}
+
+async function sendCode() {
+  button.disabled = true;
+  button.textContent = 'Sending your code…';
+  try {
+    const reply = await api('/api/code', details());
+    if (!reply.needed) return await draw(); // email is switched off: no code needed
+    token = reply.token;
+    codeStep(true);
+    $('code-sent').textContent = `We’ve emailed a 6-digit code to ${inputs.email.value.trim()}. It works for ${reply.minutes} minutes. Can’t see it? Check your spam folder.`;
+    inputs.code.value = '';
+    inputs.code.focus();
+  } catch (error) {
+    showError(error);
+  } finally {
+    button.disabled = false;
+    button.textContent = token ? 'Verify & Reveal' : 'Reveal My Secret Santa';
+  }
+}
+
+async function draw() {
   button.disabled = true;
   button.textContent = 'Shuffling the chits…';
   const stopRattling = rattle();
   try {
-    const result = await api('/api/register', {
-      name: inputs.name.value, phone: inputs.phone.value, email: inputs.email.value, deviceKey: deviceKey(),
-    });
+    const result = await api('/api/register', { ...details(), deviceKey: deviceKey(), token, code: inputs.code.value });
     await stopRattling();
     await openPresent(result);
   } catch (error) {
     await stopRattling();
     $('present').classList.remove('wrapped');
-    if (error.field) {
-      setNote(error.field, error.message, true);
-      inputs[error.field].focus();
-    } else showProblem(error.message, error);
+    showError(error);
     button.disabled = false;
-    button.textContent = 'Reveal My Secret Santa';
+    button.textContent = token ? 'Verify & Reveal' : 'Reveal My Secret Santa';
   }
+}
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  showProblem('');
+  if (!token) {
+    const missing = missingDetail();
+    if (missing) {
+      setNote(missing[0], missing[1], true);
+      return inputs[missing[0]].focus();
+    }
+    return sendCode();
+  }
+  if (inputs.code.value.replace(/\D/g, '').length !== 6) {
+    setNote('code', 'Please type the 6-digit code from the email.', true);
+    return inputs.code.focus();
+  }
+  return draw();
 });
+
+$('new-code').addEventListener('click', () => { showProblem(''); setNote('code', ''); sendCode(); });
+$('change').addEventListener('click', () => { showProblem(''); codeStep(false); inputs.name.focus(); });
 
 $('resend').addEventListener('click', async () => {
   $('resend').hidden = true;

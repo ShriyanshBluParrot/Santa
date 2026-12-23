@@ -15,7 +15,7 @@ export function buildApp(config, { sheet, sendEmail, background }) {
   const notConnected = async () => { throw new Error(notConnectedMessage(config.zoho.missing)); };
   const store = createStore(sheet ? sheet.call : notConnected, { seedEmployees: seed });
   const delivery = createDelivery(store, sheet ? sendEmail : null);
-  const app = createApp({ santa: createSanta(store, config), config, delivery, background });
+  const app = createApp({ santa: createSanta(store, config), config, delivery, sendEmail: sheet ? sendEmail : null, background });
   return { app, store, delivery };
 }
 
