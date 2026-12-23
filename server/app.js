@@ -68,7 +68,8 @@ export function createApp({ santa, config, delivery, sendEmail = null, backgroun
     if (sendEmail) verifier.check(req.body?.token, req.body?.code, cleanEmail(req.body?.email));
     const result = await santa.register(req.body);
     res.set('cache-control', 'no-store').json({ ...result, emailOn: Boolean(config.email.provider) });
-    background(delivery.kick(result.name));
+    // This person's email now, plus any earlier email that failed and is due another try.
+    background(Promise.all([delivery.kick(result.name), delivery.kick()]));
   });
 
   app.post('/api/resend', limit(60), async (req, res) => {

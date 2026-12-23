@@ -22,6 +22,7 @@ const person = (name, n, extra = {}) => ({
 
 /** The real app and real Zoho client on a spare port, with a pretend Zoho and fake email. No test can reach a real person. */
 async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employees = ROSTER, fixedPairs = [], emailDomains = [] } = {}) {
+  const jobs = []; // work the app hands to background(), as Vercel's waitUntil would get it
   const config = { production: false, trustProxy: 0, adminPassword: ADMIN_PASSWORD, drawSecret: DRAW_SECRET, fixedPairs, emailDomains, defaultCountry: 'IN', email: { provider: sendEmail ? 'smtp' : '' } };
   const sheet = createZohoSheet(FAKE_SETTINGS, { fetch: zoho.fetch, perMinute: Infinity });
   const store = createStore(sheet.call, { seedEmployees: employees });
@@ -33,7 +34,7 @@ async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employee
     if (code) codes.set(to, code);
     else await sendEmail(to, message);
   });
-  const app = createApp({ santa: createSanta(store, config), config, delivery, sendEmail: mailer });
+  const app = createApp({ santa: createSanta(store, config), config, delivery, sendEmail: mailer, background: (work) => jobs.push(work) });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   let cookie = '';
@@ -60,6 +61,8 @@ async function startApp(t, { zoho = createFakeZoho(), sendEmail = null, employee
   }
   return {
     zoho, sheet, store, delivery, call, codes, draw,
+    /** Waits for the background work (emails) the app started. */
+    settle: async () => { while (jobs.length) await jobs.shift(); },
     signIn: () => call('POST', '/api/admin/login', { password: ADMIN_PASSWORD }),
     /** Rows of people who have drawn. */
     rows: () => zoho.tab('Sheet1').slice(1).filter((r) => r[3]),
@@ -330,6 +333,24 @@ test('failed emails are retried, reported, and never affect the assignment', asy
   await app.delivery.kick();
   assert.deepEqual(sent, ['palak.fixed@example.com']);
   assert.deepEqual([app.rows()[0][2], app.rows()[0][3], app.rows()[0][6]], ['palak.fixed@example.com', body.receiver, 'Sent']);
+});
+
+test('an email still waiting for a retry goes out when the next person draws', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let works = false;
+  const sent = [];
+  const app = await startApp(t, { sendEmail: async (to) => { if (!works) throw new Error('connection dropped'); sent.push(to); } });
+  await app.draw(person('Riya', 1));
+  await app.settle();
+  assert.equal(app.rows()[0][6], 'Pending: will retry (connection dropped)');
+
+  works = true;
+  t.mock.timers.tick(61_000);
+  await app.draw(person('Kunal', 2));
+  await app.settle();
+  assert.deepEqual(sent.sort(), ['person1@example.com', 'person2@example.com']);
+  assert.deepEqual(app.rows().map((r) => r[6]), ['Sent', 'Sent']);
 });
 
 test('employees can only have it re-sent to the address on file, with a cooldown', async (t) => {

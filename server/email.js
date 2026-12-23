@@ -59,21 +59,50 @@ If you didn't ask for this, you can ignore this email.
 }
 
 /**
+ * Tries an email again straight away when the failure looks temporary: a dropped
+ * or slow connection, or a "try later" (4xx) reply. A permanent refusal (5xx,
+ * such as a wrong password or an address that does not exist) is not retried.
+ * Stops starting new attempts after `budgetMs`, so a reply never waits too long.
+ */
+export function withRetries(send, { tries = 3, gaps = [2_000, 5_000], budgetMs = 30_000, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
+  return async (to, message) => {
+    const started = now();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await send(to, message);
+      } catch (err) {
+        const gap = gaps[Math.min(attempt - 1, gaps.length - 1)] ?? 0;
+        if (attempt >= tries || !isTemporary(err) || now() - started + gap > budgetMs) throw err;
+        console.error(`Email attempt ${attempt} failed, trying again: ${String(err.message).slice(0, 160)}`);
+        await wait(gap);
+      }
+    }
+  };
+}
+
+function isTemporary(err) {
+  if (err.temporary !== undefined) return err.temporary;
+  const code = Number(err.responseCode);
+  return !code || code < 500;
+}
+
+/**
  * Returns `send(to, message)` for the configured provider, or null if email is
- * not set up yet. "Sent" means the provider accepted the message.
+ * not set up yet. "Sent" means the provider accepted the message. Temporary
+ * failures are retried a couple of times before giving up.
  */
 export function createMailer({ email }) {
   if (email.provider === 'smtp') {
     const { host, port, user, pass } = email.smtp;
     const transport = nodemailer.createTransport({
       host, port, secure: port === 465, requireTLS: port !== 465, auth: { user, pass },
-      pool: true, maxConnections: 3, connectionTimeout: 15_000, socketTimeout: 30_000,
+      pool: true, maxConnections: 3, connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 30_000,
     });
     const from = email.from || `Secret Santa <${user}>`;
-    return (to, message) => transport.sendMail({ from, to, ...message });
+    return withRetries((to, message) => transport.sendMail({ from, to, ...message }));
   }
   if (email.provider === 'resend') {
-    return async (to, message) => {
+    return withRetries(async (to, message) => {
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { authorization: `Bearer ${email.resendKey}`, 'content-type': 'application/json' },
@@ -82,9 +111,11 @@ export function createMailer({ email }) {
       });
       if (!response.ok) {
         const detail = await response.json().catch(() => ({}));
-        throw new Error(`Resend: ${detail.message ?? `HTTP ${response.status}`}`);
+        const err = new Error(`Resend: ${detail.message ?? `HTTP ${response.status}`}`);
+        err.temporary = response.status === 429 || response.status >= 500;
+        throw err;
       }
-    };
+    });
   }
   return null;
 }
