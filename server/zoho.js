@@ -1,0 +1,260 @@
+import { createHash } from 'node:crypto';
+import { SHEET_COLUMNS } from './store.js';
+
+const EMPLOYEES_TAB = 'Employees';
+const EMPLOYEE_HEADERS = ['Name', 'Designation'];
+const OWN_TAB = 'Secret Santa'; // used when the first tab already holds something else
+const SCOPE = 'ZohoSheet.dataAPI.READ,ZohoSheet.dataAPI.UPDATE';
+
+const HINTS = {
+  2401: 'Zoho did not accept the sign-in. Check ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET in .env.',
+  2402: 'The connected Zoho account can only view this sheet. It needs edit access.',
+  2403: 'The Zoho sign-in is missing a permission for Zoho Sheet.',
+  2404: 'The connected Zoho account has no access to this sheet.',
+  2862: 'Zoho can’t find the sheet. Check ZOHO_SHEET in .env.',
+  2950: 'Zoho’s per-minute limit for this sheet was reached, so Zoho pauses it for 5 minutes.',
+};
+
+/** Reads the resource id out of a Zoho Sheet or WorkDrive link, or returns the id as given. */
+export function sheetIdFrom(text) {
+  return String(text ?? '').trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
+}
+
+/**
+ * The Zoho Sheet behind the store. It answers the store's two requests:
+ *   read   -> everything in the sheet, plus a version fingerprint
+ *   commit -> saves changes, but only if the sheet still has that version
+ *
+ * Zoho has no way to lock a sheet, so this relies on the store sending one
+ * request at a time, which is why only one copy of the server may run.
+ * Zoho blocks a sheet for 5 minutes if it gets too many calls in a minute,
+ * so calls are spaced out to stay under its published limits.
+ */
+export function createZohoSheet(settings, options = {}) {
+  const { clientId, clientSecret, refreshToken, sheet, accountsUrl, apiUrl } = settings;
+  // A Self Client can sign in with just its ID and secret. A refresh token is used if one is given.
+  const {
+    fetch: send = globalThis.fetch,
+    now = Date.now,
+    wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+    perMinute = 40, // Zoho's lowest published limit is 60 a minute
+    trustMs = 5000, // how long our own last view of the sheet counts as current
+  } = options;
+  const sheetId = sheetIdFrom(sheet);
+  const sheetUrl = `${new URL(apiUrl).origin}/sheet/open/${sheetId}`;
+
+  let access = null; // { token, until }
+  let signInError = null; // { error, retryAt }
+  let refreshing = null;
+  let tabs = null; // { registrations, employees }
+  let known = null; // { registrations, employees, version, at }
+  const recentCalls = new Map();
+
+  async function token() {
+    if (access && access.until > now()) return access.token;
+    // After a refused sign-in, wait before asking again: Zoho blocks sign-ins
+    // for a while after too many, and every extra try makes the block last longer.
+    if (signInError && now() < signInError.retryAt) throw signInError.error;
+    refreshing ??= (async () => {
+      try {
+        const response = await send(`${accountsUrl}/oauth/v2/token`, {
+          method: 'POST',
+          body: new URLSearchParams(refreshToken
+            ? { refresh_token: refreshToken, client_id: clientId, client_secret: clientSecret, grant_type: 'refresh_token' }
+            : { client_id: clientId, client_secret: clientSecret, grant_type: 'client_credentials', scope: SCOPE }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!data.access_token) {
+          const busy = /too many requests/i.test(data.error_description ?? '');
+          const error = new Error(busy
+            ? 'Zoho is refusing new sign-ins for a few minutes because there were too many in a row. The app tries again by itself every minute.'
+            : `Zoho sign-in failed (${data.error ?? `HTTP ${response.status}`}). Check ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET in .env.`);
+          error.signIn = true;
+          signInError = { error, retryAt: now() + (busy ? 60_000 : 15_000) };
+          throw error;
+        }
+        signInError = null;
+        access = { token: data.access_token, until: now() + (Number(data.expires_in) || 3600) * 1000 - 120_000 };
+        return access.token;
+      } finally {
+        refreshing = null;
+      }
+    })();
+    return refreshing;
+  }
+
+  async function spaceOut(method) {
+    const times = recentCalls.get(method) ?? [];
+    recentCalls.set(method, times);
+    for (;;) {
+      while (times.length && now() - times[0] >= 60_000) times.shift();
+      if (times.length < perMinute) { times.push(now()); return; }
+      await wait(times[0] + 60_000 - now() + 50);
+    }
+  }
+
+  async function api(method, params = {}, retried = false) {
+    await spaceOut(method);
+    let response;
+    try {
+      response = await send(`${apiUrl}/${encodeURIComponent(sheetId)}`, {
+        method: 'POST',
+        headers: { authorization: `Zoho-oauthtoken ${await token()}` },
+        body: new URLSearchParams({ method, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (err) {
+      if (err.signIn) throw err;
+      throw new Error(`Zoho Sheet could not be reached (${err.message}).`);
+    }
+    const data = await response.json().catch(() => null);
+    if (data?.status === 'success') return data;
+    const code = Number(data?.error_code) || response.status;
+    if ((code === 2401 || response.status === 401) && !retried) {
+      access = null;
+      return api(method, params, true);
+    }
+    if (code === 2863) tabs = null; // a tab was deleted or renamed
+    const error = new Error(HINTS[code] ?? `Zoho Sheet error ${code}: ${data?.error_message ?? `HTTP ${response.status}`}`);
+    error.zohoCode = code;
+    throw error;
+  }
+
+  /** A tab as rows of text, header included, without trailing empty rows. */
+  async function readTab(name, columns) {
+    const { range_details: rows = [] } = await api('worksheet.content.get', {
+      worksheet_name: name, start_row: 1, start_column: 1, end_column: columns,
+    });
+    const grid = [];
+    for (const { row_index: row, row_details: cells = [] } of rows) {
+      const values = Array(columns).fill('');
+      for (const { column_index: column, content } of cells) {
+        if (column >= 1 && column <= columns) values[column - 1] = String(content ?? '').trim();
+      }
+      grid[row - 1] = values;
+    }
+    for (let i = 0; i < grid.length; i++) grid[i] ??= Array(columns).fill('');
+    while (grid.length && grid.at(-1).every((cell) => !cell)) grid.pop();
+    return grid;
+  }
+
+  // Zoho decodes the CSV a second time whenever it can, which turns "+" into a
+  // space (sb+x@... became "sb x@..."). Encoding it once more makes that second
+  // decode give back exactly what was written.
+  const writeRows = (name, row, rows) =>
+    api('worksheet.csvdata.set', { worksheet_name: name, row, column: 1, data: encodeURIComponent(toCsv(rows)), ignore_empty: false });
+
+  async function addTab(name) {
+    try {
+      await api('worksheet.insert', { worksheet_name: name });
+    } catch (err) {
+      if (err.zohoCode !== 2868) throw err; // 2868: it already exists
+    }
+  }
+
+  /** Finds the registrations tab (setting it up if needed) and the employees tab. */
+  async function findTabs() {
+    const names = (await api('worksheet.list')).worksheet_names.map((tab) => tab.worksheet_name);
+    let registrations = names.includes(OWN_TAB) ? OWN_TAB : names[0];
+    const top = await readTab(registrations, SHEET_COLUMNS.length);
+    if (!top.length) {
+      await writeRows(registrations, 1, [SHEET_COLUMNS]);
+    } else if (top[0][0] !== SHEET_COLUMNS[0]) {
+      // The first tab holds something else, such as an employee list. Leave it alone.
+      registrations = OWN_TAB;
+      await addTab(OWN_TAB);
+      await writeRows(OWN_TAB, 1, [SHEET_COLUMNS]);
+    }
+    return { registrations, employees: names.includes(EMPLOYEES_TAB) ? EMPLOYEES_TAB : null };
+  }
+
+  async function read() {
+    tabs ??= await findTabs();
+    const registrations = (await readTab(tabs.registrations, SHEET_COLUMNS.length)).slice(1);
+    const employees = tabs.employees ? (await readTab(tabs.employees, 2)).slice(1) : null;
+    known = { registrations, employees, version: versionOf(registrations, employees), at: now() };
+    return known;
+  }
+
+  const stateOf = ({ registrations, employees, version }) => ({ sheetUrl, registrations, employees, version });
+
+  async function commit({ version, registrations: changes = [], employees }) {
+    const current = known && now() - known.at <= trustMs ? known : await read();
+    if (current.version !== version) return { ok: true, conflict: true, state: stateOf(current) };
+
+    const rows = current.registrations.map((row) => [...row]);
+    for (const { row, values } of changes) {
+      const old = rows[row - 2];
+      if (old?.[0] && (old[0] !== values[0] || old[3] !== values[3])) {
+        throw new Error('An existing assignment can never be changed.');
+      }
+      while (rows.length < row - 1) rows.push(Array(SHEET_COLUMNS.length).fill(''));
+      rows[row - 2] = values.map((value) => String(value ?? ''));
+    }
+
+    known = null; // until the writes below have all succeeded
+    if (changes.length) {
+      // One call covers every changed row, so a busy minute uses few calls.
+      const first = Math.min(...changes.map((c) => c.row));
+      const last = Math.max(...changes.map((c) => c.row));
+      await writeRows(tabs.registrations, first, rows.slice(first - 2, last - 1));
+    }
+    let list = current.employees;
+    if (employees) {
+      if (!tabs.employees) {
+        await addTab(EMPLOYEES_TAB);
+        tabs.employees = EMPLOYEES_TAB;
+      }
+      await writeRows(EMPLOYEES_TAB, 1, [EMPLOYEE_HEADERS, ...employees]);
+      const before = current.employees?.length ?? 0;
+      if (before > employees.length) {
+        await api('range.content.clear', {
+          worksheet_name: EMPLOYEES_TAB, start_row: employees.length + 2, start_column: 1, end_row: before + 1, end_column: 2,
+        });
+      }
+      list = employees.map((row) => row.map(String));
+    }
+    known = { registrations: rows, employees: list, version: versionOf(rows, list), at: now() };
+    return { ok: true, version: known.version };
+  }
+
+  return {
+    sheetUrl,
+    /** The store's two requests, plus "clear", which empties the registrations tab. */
+    async call(request) {
+      if (request.action === 'read') return { ok: true, state: stateOf(await read()) };
+      if (request.action === 'commit') return commit(request);
+      throw new Error(`Unknown request ${request.action}`);
+    },
+    async clearRegistrations() {
+      const { registrations } = await read();
+      if (registrations.length) {
+        await api('range.content.clear', {
+          worksheet_name: tabs.registrations, start_row: 2, start_column: 1, end_row: registrations.length + 1, end_column: SHEET_COLUMNS.length,
+        });
+      }
+      known = null;
+      return registrations.length;
+    },
+    tabs: async () => { tabs ??= await findTabs(); return tabs; },
+  };
+}
+
+/**
+ * Changes only in what the app relies on count as a new version. Zoho may show
+ * a phone or a date differently from how it was written, and that alone must
+ * not look like somebody else editing the sheet.
+ */
+function versionOf(registrations, employees) {
+  const essentials = registrations.map((row) => [row[0], row[2], row[3], row[6]]);
+  return createHash('sha256').update(JSON.stringify([essentials, employees])).digest('base64url');
+}
+
+function toCsv(rows) {
+  const cell = (value) => {
+    const text = String(value ?? '');
+    return /[",\r\n]|^\s|\s$/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return rows.map((row) => row.map(cell).join(',')).join('\n');
+}

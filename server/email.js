@@ -1,0 +1,69 @@
+import nodemailer from 'nodemailer';
+
+const escapeHtml = (text) =>
+  text.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+
+const GIFT_BUDGET = '₹50–₹100, or your choice';
+
+export function assignmentEmail({ name, receiver, receiverTeam }) {
+  const subject = '🎅 Your Secret Santa Assignment Is Here!';
+  const text = `Hello ${name},
+
+The Secret Santa excitement begins!
+
+You have been assigned to gift:
+
+🎁 ${receiver}${receiverTeam ? ` (${receiverTeam})` : ''}
+
+Keep this a secret! Don't reveal your assigned person's name to anyone.
+
+Get ready to surprise your Secret Santa partner with a thoughtful gift! (Budget: ${GIFT_BUDGET}.)
+
+Happy Secret Santa! 🎄
+`;
+  const html = `<!doctype html>
+<html lang="en"><body style="margin:0;padding:0;background:#0d3b2c;">
+<div style="display:none;max-height:0;overflow:hidden;">Open to see who you are gifting this year.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#0d3b2c"><tr><td align="center" style="padding:32px 16px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:14px;overflow:hidden;font-family:'Trebuchet MS',Verdana,sans-serif;color:#17352b;">
+<tr><td align="center" bgcolor="#c22431" style="padding:26px 24px;border-bottom:6px solid #e6b54a;color:#ffffff;font-size:26px;font-weight:bold;">Secret Santa<div style="font-size:15px;font-weight:normal;padding-top:4px;">Blu Parrot Ventures</div></td></tr>
+<tr><td style="padding:30px 32px 8px;font-size:17px;line-height:1.6;">Hello ${escapeHtml(name)},<br><br>The Secret Santa excitement begins!<br><br>You have been assigned to gift:</td></tr>
+<tr><td style="padding:12px 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" bgcolor="#eef5f0" style="border:2px dashed #e6b54a;border-radius:12px;padding:24px 16px;">
+<div style="font-size:30px;line-height:1.3;font-weight:bold;color:#c22431;">🎁 ${escapeHtml(receiver)}</div>
+${receiverTeam ? `<div style="font-size:15px;color:#4a6358;padding-top:6px;">${escapeHtml(receiverTeam)}</div>` : ''}
+</td></tr></table></td></tr>
+<tr><td style="padding:12px 32px 32px;font-size:17px;line-height:1.6;"><strong>Keep this a secret!</strong> Don’t reveal your assigned person’s name to anyone.<br><br>Get ready to surprise your Secret Santa partner with a thoughtful gift!<br>Budget: ${GIFT_BUDGET}.<br><br>Happy Secret Santa! 🎄</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject, text, html };
+}
+
+/**
+ * Returns `send(to, message)` for the configured provider, or null if email is
+ * not set up yet. "Sent" means the provider accepted the message.
+ */
+export function createMailer({ email }) {
+  if (email.provider === 'smtp') {
+    const { host, port, user, pass } = email.smtp;
+    const transport = nodemailer.createTransport({
+      host, port, secure: port === 465, requireTLS: port !== 465, auth: { user, pass },
+      pool: true, maxConnections: 3, connectionTimeout: 15_000, socketTimeout: 30_000,
+    });
+    const from = email.from || `Secret Santa <${user}>`;
+    return (to, message) => transport.sendMail({ from, to, ...message });
+  }
+  if (email.provider === 'resend') {
+    return async (to, message) => {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${email.resendKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ from: email.from, to: [to], ...message }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}));
+        throw new Error(`Resend: ${detail.message ?? `HTTP ${response.status}`}`);
+      }
+    };
+  }
+  return null;
+}

@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secret Santa at Blu Parrot Ventures</title>
+  <meta name="description" content="Fill in your details, open the box and find out who you’re gifting this year.">
+  <meta property="og:title" content="Secret Santa at Blu Parrot Ventures">
+  <meta property="og:description" content="Fill in your details, open the box and find out who you’re gifting this year.">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0d3b2c">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/jost.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/grand-hotel.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/santa.css">
+  <script type="module" src="/js/santa.js"></script>
+</head>
+<body>
+
+<!-- Reusable drawings -->
+<svg class="defs" aria-hidden="true" focusable="false">
+  <symbol id="burst" viewBox="-50 -50 100 100">
+    <path d="M0-50 4-9 16-16 9-4 50 0 9 4 16 16 4 9 0 50-4 9-16 16-9 4-50 0-9-4-16-16-4-9Z"/>
+  </symbol>
+
+  <symbol id="tree-cone" viewBox="0 0 120 270">
+    <path d="M52 230h16v34H52z" fill="#7a4a2b"/>
+    <path d="M60 26 114 238H6Z" fill="#1f7d5b"/>
+    <path d="M60 26V238H6Z" fill="#2f9a73"/>
+    <g fill="none" stroke="#e6b54a" stroke-width="3.5" stroke-linecap="round">
+      <path d="M46 84q16 16 31 6"/><path d="M34 130q26 24 54 8"/><path d="M22 178q38 30 78 10"/>
+    </g>
+    <g fill="#c22431"><circle cx="60" cy="110" r="6"/><circle cx="42" cy="160" r="7"/><circle cx="78" cy="164" r="6"/><circle cx="32" cy="216" r="7"/><circle cx="88" cy="216" r="8"/></g>
+    <g fill="#fff"><circle cx="59" cy="66" r="4"/><circle cx="62" cy="148" r="5"/><circle cx="60" cy="214" r="6"/></g>
+    <use href="#burst" x="36" y="2" width="48" height="48" fill="#e6b54a"/>
+  </symbol>
+
+  <symbol id="tree-tier" viewBox="0 0 120 270">
+    <path d="M53 236h14v30H53z" fill="#7a4a2b"/>
+    <path d="M60 24 94 104H26Z M60 70 104 168H16Z M60 126 116 242H4Z" fill="#18664a"/>
+    <path d="M60 24V104H26Z M60 104V168H16L43 107Z M60 168V242H4L41 165Z" fill="#258460"/>
+    <g fill="#fff"><path d="M26 104q8-11 17 0 8-11 17 0 8-11 17 0 8-11 17 0v5H26z"/><path d="M16 168q11-13 22 0 11-13 22 0 11-13 22 0 11-13 22 0v5H16z"/><path d="M4 242q14-15 28 0 14-15 28 0 14-15 28 0 14-15 28 0v5H4z"/></g>
+    <use href="#burst" x="40" y="4" width="40" height="40" fill="#e6b54a"/>
+  </symbol>
+
+  <symbol id="tree-frost" viewBox="0 0 120 270">
+    <path d="M54 230h12v34H54z" fill="#7a4a2b"/>
+    <path d="M60 28C86 104 104 172 108 238H12C16 172 34 104 60 28Z" fill="#dcebe3"/>
+    <path d="M60 28V238H12C16 172 34 104 60 28Z" fill="#fff"/>
+    <g fill="none" stroke="#c22431" stroke-width="3"><path d="M45 74 75 74M36 106H84M28 140H92M21 174H99M15 208H105"/></g>
+    <g fill="#e6b54a"><path d="M60 80l7 10-7 10-7-10zM44 113l7 10-7 10-7-10zM76 113l7 10-7 10-7-10zM60 147l7 10-7 10-7-10zM36 181l7 10-7 10-7-10zM84 181l7 10-7 10-7-10z"/></g>
+    <use href="#burst" x="38" y="6" width="44" height="44" fill="#c22431"/>
+  </symbol>
+
+  <symbol id="gift-red" viewBox="0 0 120 120">
+    <path d="M12 46h96v68H12z" fill="#c22431"/><path d="M6 34h108v20H6z" fill="#d83a46"/>
+    <path d="M52 34h16v80H52z" fill="#e6b54a"/>
+    <path d="M60 34C40 34 24 26 28 14S52 10 60 34C68 10 88 2 92 14S80 34 60 34Z" fill="none" stroke="#e6b54a" stroke-width="7" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="gift-gold" viewBox="0 0 120 90">
+    <path d="M8 30h104v56H8z" fill="#e6b54a"/><path d="M4 20h112v16H4z" fill="#f0c76a"/>
+    <path d="M28 20h13v66H28z" fill="#0d3b2c"/>
+    <path d="M34 20C20 20 8 14 11 6s18-2 23 14C40 4 55-2 58 6S48 20 34 20Z" fill="none" stroke="#0d3b2c" stroke-width="5.5" stroke-linejoin="round"/>
+    <g fill="#c22431"><circle cx="60" cy="56" r="4"/><circle cx="78" cy="48" r="4"/><circle cx="96" cy="56" r="4"/><circle cx="78" cy="68" r="4"/></g>
+  </symbol>
+  <symbol id="gift-green" viewBox="0 0 90 130">
+    <path d="M8 44h74v82H8z" fill="#1f7d5b"/><path d="M3 32h84v18H3z" fill="#2f9a73"/>
+    <path d="M38 32h14v94H38z" fill="#fff"/><path d="M8 78h74v12H8z" fill="#fff"/>
+    <path d="M45 32C30 32 18 25 21 15s18-3 24 17C51 12 66 5 69 15S60 32 45 32Z" fill="none" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+
+<canvas id="snow" aria-hidden="true"></canvas>
+
+<div class="page">
+  <svg class="stars" aria-hidden="true" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMin slice" fill="#e6b54a">
+    <use href="#burst" x="70" y="60" width="66" height="66"/><use href="#burst" x="330" y="24" width="30" height="30"/>
+    <use href="#burst" x="600" y="70" width="46" height="46"/><use href="#burst" x="770" y="18" width="24" height="24"/>
+    <use href="#burst" x="1330" y="50" width="58" height="58"/><use href="#burst" x="1290" y="250" width="26" height="26"/>
+    <use href="#burst" x="24" y="330" width="28" height="28"/><use href="#burst" x="690" y="300" width="28" height="28"/>
+  </svg>
+
+  <main>
+    <header class="intro">
+      <h1>Secret Santa</h1>
+      <p class="where">at Blu Parrot Ventures</p>
+      <p>Let’s spread some Christmas joy together! Here’s how it works:</p>
+      <ul>
+        <li><svg aria-hidden="true"><use href="#burst"/></svg>Pick a chit to get your Secret Santa’s name</li>
+        <li><svg aria-hidden="true"><use href="#burst"/></svg><span>Buy a gift (<span class="nowrap">₹50–₹100</span> or your choice)</span></li>
+        <li><svg aria-hidden="true"><use href="#burst"/></svg>Surprise them!</li>
+      </ul>
+    </header>
+
+    <div class="present" id="present">
+      <svg class="santa" viewBox="0 0 260 214" aria-hidden="true">
+        <path d="M14 214C14 158 66 132 130 132s116 26 116 82Z" fill="#c22431"/>
+        <circle cx="130" cy="94" r="47" fill="#f3c6a3"/>
+        <path d="M82 80C74 132 92 186 130 190 168 186 186 132 178 80 174 104 160 110 130 108 100 110 86 104 82 80Z" fill="#fff"/>
+        <path d="M80 70C82 28 118 4 158 12c34 7 54 34 52 66-10-14-20-20-32-20v14Z" fill="#c22431"/>
+        <path d="M158 12c34 7 54 34 52 66-10-14-20-20-32-20-2-18-8-34-20-46Z" fill="#a51b27"/>
+        <circle cx="210" cy="82" r="14" fill="#fff"/>
+        <rect x="72" y="60" width="116" height="23" rx="11.5" fill="#fff"/>
+        <circle cx="111" cy="97" r="4.6" fill="#17352b"/>
+        <path d="M141 99q8-8 16 0" fill="none" stroke="#17352b" stroke-width="4" stroke-linecap="round"/>
+        <g fill="#ec9c86"><circle cx="98" cy="108" r="7" opacity=".6"/><circle cx="163" cy="108" r="7" opacity=".6"/><ellipse cx="130" cy="108" rx="10" ry="8"/></g>
+        <path d="M130 118c-13-7-32-2-40 11 14 8 32 6 40-4 8 10 26 12 40 4-8-13-27-18-40-11Z" fill="#e3ede7"/>
+        <g class="shh">
+          <path d="M112 214c-2-14 2-24 8-30h30c18 4 34 14 42 30Z" fill="#a51b27"/>
+          <rect x="106" y="146" width="50" height="38" rx="17" fill="#17624a"/>
+          <rect x="122" y="112" width="17" height="54" rx="8.5" fill="#1f7d5b"/>
+          <path d="M112 158c12-6 28-6 40 0" fill="none" stroke="#0d3b2c" stroke-width="2.5" stroke-linecap="round" opacity=".5"/>
+          <rect x="102" y="176" width="58" height="18" rx="9" fill="#fff"/>
+        </g>
+      </svg>
+
+      <div class="lid" id="lid" aria-hidden="true">
+        <svg class="bow" viewBox="0 0 140 70">
+          <path d="M70 60C36 62 6 50 10 26S52 6 70 60C88 6 126 2 130 26S104 62 70 60Z" fill="#e6b54a"/>
+          <path d="M66 54C46 52 24 44 26 30s24-8 40 24ZM74 54c20-2 42-10 40-24S90 22 74 54Z" fill="#b98524"/>
+          <rect x="57" y="42" width="26" height="28" rx="8" fill="#f4cf7c"/>
+        </svg>
+      </div>
+
+      <div class="box" id="box">
+        <form id="form" novalidate>
+          <div class="field" data-field="name">
+            <label for="name">Full name</label>
+            <input id="name" name="name" type="text" autocomplete="name" autocapitalize="words" spellcheck="false" maxlength="80"
+                   aria-describedby="name-note" placeholder="Your own name">
+            <p class="note" id="name-note" aria-live="polite"></p>
+          </div>
+          <div class="field" data-field="phone">
+            <label for="phone">Phone number</label>
+            <input id="phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="24" aria-describedby="phone-note" placeholder="98765 43210">
+            <p class="note" id="phone-note" aria-live="polite"></p>
+          </div>
+          <div class="field" data-field="email">
+            <label for="email">Email address</label>
+            <input id="email" name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" aria-describedby="email-note" placeholder="you@company.com">
+            <p class="note" id="email-note" aria-live="polite"></p>
+          </div>
+          <div class="problem" id="problem" role="alert" hidden>
+            <p id="problem-text"></p>
+            <button type="button" class="link" id="resend" hidden>Email it to me again</button>
+          </div>
+          <button class="reveal" id="submit" type="submit">Reveal My Secret Santa</button>
+          <p class="once">You can only draw once, and the name you get is final.</p>
+        </form>
+
+        <section class="result" id="result" tabindex="-1" aria-labelledby="result-label" hidden>
+          <div class="chit" id="chit">
+            <p id="result-label"></p>
+            <p class="who" id="who"></p>
+            <p class="team" id="team"></p>
+          </div>
+          <p class="hush"><strong>Shh, keep this a secret!</strong> Buy a gift for <span class="nowrap">₹50–₹100</span>, or your choice, and surprise them. <span id="mail-line"></span></p>
+          <button type="button" class="hide" id="hide" aria-pressed="false">Hide the name</button>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <svg class="scene" aria-hidden="true" viewBox="0 0 1600 360" preserveAspectRatio="xMidYMax slice">
+    <path d="M0 236C220 150 420 170 640 214s420 26 600-34 280-20 360 14V360H0Z" fill="#124c38"/>
+    <g opacity=".55"><use href="#tree-tier" x="330" y="58" width="66" height="150"/><use href="#tree-tier" x="860" y="84" width="60" height="136"/><use href="#tree-tier" x="1150" y="40" width="70" height="158"/><use href="#tree-tier" x="760" y="102" width="50" height="112"/></g>
+    <path d="M0 292C240 232 470 262 760 288s560-52 840-14v86H0Z" fill="#f6faf8"/>
+    <use href="#tree-frost" x="24" y="66" width="98" height="220"/>
+    <use href="#tree-cone" x="112" y="6" width="126" height="283"/>
+    <use href="#tree-tier" x="232" y="92" width="86" height="194"/>
+    <use href="#tree-tier" x="486" y="96" width="82" height="185"/>
+    <use href="#tree-cone" x="556" y="44" width="106" height="239"/>
+    <use href="#gift-green" x="640" y="224" width="52" height="75"/>
+    <use href="#gift-red" x="676" y="240" width="68" height="68"/>
+    <use href="#gift-gold" x="736" y="258" width="72" height="54"/>
+    <use href="#tree-frost" x="958" y="74" width="94" height="212"/>
+    <use href="#tree-cone" x="1042" y="98" width="82" height="185"/>
+    <use href="#gift-red" x="922" y="244" width="52" height="52"/>
+    <use href="#tree-tier" x="1390" y="66" width="90" height="203"/>
+    <use href="#tree-cone" x="1470" y="10" width="116" height="261"/>
+    <path d="M0 330C300 292 600 342 900 326s480-26 700 2v32H0Z" fill="#dfebe4"/>
+  </svg>
+</div>
+
+<canvas id="confetti" aria-hidden="true"></canvas>
+</body>
+</html>

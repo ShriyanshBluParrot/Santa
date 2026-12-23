@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secret Santa admin</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/admin.css">
+  <script type="module" src="/js/admin.js"></script>
+</head>
+<body>
+
+<main class="signin" id="signin" hidden>
+  <form id="signin-form">
+    <h1>Secret Santa</h1>
+    <label for="password">Admin password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <p class="error" id="signin-error" role="alert"></p>
+    <button class="primary" type="submit">Sign in</button>
+  </form>
+</main>
+
+<div id="dashboard" hidden>
+  <header class="bar">
+    <h1>Secret Santa</h1>
+    <nav>
+      <a id="sheet-link" target="_blank" rel="noopener">Zoho Sheet</a>
+      <button type="button" id="copy-link">Copy employee link</button>
+      <button type="button" id="signout">Sign out</button>
+    </nav>
+  </header>
+
+  <main>
+    <div class="alerts" id="alerts" role="status"></div>
+
+    <section class="stats" aria-label="Progress">
+      <div class="stat wide">
+        <h2>Participated</h2>
+        <p class="figure"><span id="stat-drawn">0</span> <small>of <span id="stat-total">0</span></small></p>
+        <div class="meter" id="meter" role="progressbar" aria-label="Employees who have participated" aria-valuemin="0"><span></span></div>
+      </div>
+      <div class="stat"><h2>Not yet participated</h2><p class="figure" id="stat-waiting">0</p></div>
+      <div class="stat"><h2>Emails sent</h2><p class="figure" id="stat-sent">0</p></div>
+      <div class="stat"><h2>Email problems</h2><p class="figure" id="stat-problems">0</p></div>
+    </section>
+
+    <section class="tools">
+      <div class="filters" role="group" aria-label="Show">
+        <button type="button" data-filter="all" aria-pressed="true">Everyone</button>
+        <button type="button" data-filter="drawn" aria-pressed="false">Participated</button>
+        <button type="button" data-filter="waiting" aria-pressed="false">Not yet</button>
+        <button type="button" data-filter="problems" aria-pressed="false">Email problems</button>
+      </div>
+      <input id="search" type="search" placeholder="Search" aria-label="Search names, designations, emails and phones">
+      <div class="actions">
+        <button type="button" id="pairs" aria-pressed="false">Show pairs</button>
+        <button type="button" id="add">Add employees</button>
+        <a class="primary" id="export" href="/api/admin/export.xlsx" download>Export to Excel</a>
+      </div>
+    </section>
+
+    <table>
+      <thead><tr><th>Employee</th><th class="pair">Gifting</th><th>Contact</th><th>Registered</th><th>Email</th><th><span class="sr">Actions</span></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="empty" id="empty" hidden></p>
+  </main>
+</div>
+
+<dialog id="add-dialog" aria-labelledby="add-title">
+  <form method="dialog" id="add-form">
+    <h2 id="add-title">Add employees</h2>
+    <label for="paste">Names, one per line. You can also paste name and designation columns from a spreadsheet.</label>
+    <textarea id="paste" rows="8" spellcheck="false"></textarea>
+    <label for="file">Or upload a file (.xlsx, .csv or .txt)</label>
+    <input id="file" type="file" accept=".xlsx,.csv,.tsv,.txt">
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="cancel">Cancel</button><button class="primary" type="submit">Add employees</button></div>
+  </form>
+</dialog>
+
+<dialog id="email-dialog" aria-labelledby="email-title">
+  <form method="dialog" id="email-form">
+    <h2 id="email-title">Send the email again</h2>
+    <p id="email-text"></p>
+    <label for="new-email">Email address</label>
+    <input id="new-email" type="email" autocomplete="off">
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="cancel">Cancel</button><button class="primary" type="submit">Send email</button></div>
+  </form>
+</dialog>
+
+<dialog id="remove-dialog" aria-labelledby="remove-title">
+  <form method="dialog" id="remove-form">
+    <h2 id="remove-title"></h2>
+    <p>They won’t be able to draw a name, and nobody will draw theirs. You can add them back later.</p>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="cancel">Keep</button><button class="danger" type="submit">Remove</button></div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>
