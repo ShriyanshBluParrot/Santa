@@ -40,12 +40,30 @@ export function createZohoSheet(settings, options = {}) {
     wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
     perMinute = 40, // Zoho's lowest published limit is 60 a minute
     trustMs = 5000, // how long our own last view of the sheet counts as current
+    // Vercel's Runtime Cache: one sign-in serves every copy of the server for its
+    // hour. Zoho refuses sign-ins for a while after too many, and on Vercel each
+    // new copy would otherwise sign in again.
+    sharedCache = null,
   } = options;
   const sheetId = sheetIdFrom(sheet);
   const sheetUrl = `${new URL(apiUrl).origin}/sheet/open/${sheetId}`;
 
   let access = null; // { token, until }
+  let rejected = null; // a token Zoho has turned down, never to be taken from the cache again
   let signInError = null; // { error, retryAt }
+  const cacheKey = `secret-santa-zoho-${createHash('sha256').update(`${clientId}|${sheetId}`).digest('hex').slice(0, 16)}`;
+  // The cache only helps: if it fails, the app signs in by itself as usual.
+  const shared = {
+    get: async (name) => { try { return (await sharedCache?.get(`${cacheKey}-${name}`)) ?? null; } catch { return null; } },
+    set: async (name, value, until) => {
+      try { await sharedCache?.set(`${cacheKey}-${name}`, value, { ttl: Math.max(1, Math.floor((until - now()) / 1000)) }); } catch { /* see above */ }
+    },
+  };
+  const refused = () => {
+    const error = new Error('Zoho is refusing new sign-ins for a few minutes because there were too many in a row. The app tries again by itself every minute.');
+    error.signIn = true;
+    return error;
+  };
   let refreshing = null;
   let tabs = null; // { registrations, employees }
   let known = null; // { registrations, employees, version, at }
@@ -58,6 +76,17 @@ export function createZohoSheet(settings, options = {}) {
     if (signInError && now() < signInError.retryAt) throw signInError.error;
     refreshing ??= (async () => {
       try {
+        // Another copy of the server may already have signed in, or been refused.
+        const cached = await shared.get('token');
+        if (cached?.token && cached.until > now() && cached.token !== rejected) {
+          access = cached;
+          return access.token;
+        }
+        const blockedUntil = Number(await shared.get('blocked')) || 0;
+        if (blockedUntil > now()) {
+          signInError = { error: refused(), retryAt: blockedUntil };
+          throw signInError.error;
+        }
         const response = await send(`${accountsUrl}/oauth/v2/token`, {
           method: 'POST',
           body: new URLSearchParams(refreshToken
@@ -68,15 +97,15 @@ export function createZohoSheet(settings, options = {}) {
         const data = await response.json().catch(() => ({}));
         if (!data.access_token) {
           const busy = /too many requests/i.test(data.error_description ?? '');
-          const error = new Error(busy
-            ? 'Zoho is refusing new sign-ins for a few minutes because there were too many in a row. The app tries again by itself every minute.'
-            : `Zoho sign-in failed (${data.error ?? `HTTP ${response.status}`}). Check ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET in .env.`);
+          const error = busy ? refused() : new Error(`Zoho sign-in failed (${data.error ?? `HTTP ${response.status}`}). Check ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET in .env.`);
           error.signIn = true;
           signInError = { error, retryAt: now() + (busy ? 60_000 : 15_000) };
+          if (busy) await shared.set('blocked', signInError.retryAt, signInError.retryAt);
           throw error;
         }
         signInError = null;
         access = { token: data.access_token, until: now() + (Number(data.expires_in) || 3600) * 1000 - 120_000 };
+        await shared.set('token', access, access.until);
         return access.token;
       } finally {
         refreshing = null;
@@ -113,6 +142,7 @@ export function createZohoSheet(settings, options = {}) {
     if (data?.status === 'success') return data;
     const code = Number(data?.error_code) || response.status;
     if ((code === 2401 || response.status === 401) && !retried) {
+      rejected = access?.token ?? null;
       access = null;
       return api(method, params, true);
     }

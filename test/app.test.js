@@ -458,6 +458,37 @@ test('when Zoho blocks sign-ins, the app says so and waits a minute before askin
   assert.equal(zoho.signIns, 2);
 });
 
+test('copies of the server share one Zoho sign-in, and a refusal, through the shared cache', async () => {
+  let clock = 1_000_000;
+  const now = () => clock;
+  const zoho = createFakeZoho();
+  const entries = new Map();
+  const sharedCache = {
+    get: async (key) => (entries.has(key) && entries.get(key).until > clock ? entries.get(key).value : null),
+    set: async (key, value, { ttl }) => { entries.set(key, { value, until: clock + ttl * 1000 }); },
+  };
+  const copy = () => createZohoSheet(FAKE_SETTINGS, { fetch: zoho.fetch, now, sharedCache });
+  const [a, b, c] = [copy(), copy(), copy()];
+  for (const sheet of [a, b, c]) assert.ok((await sheet.call({ action: 'read' })).ok);
+  assert.equal(zoho.signIns, 1, 'three copies, one sign-in');
+
+  zoho.expireToken(); // Zoho stops accepting it: each copy signs in again rather than reuse it
+  assert.ok((await a.call({ action: 'read' })).ok);
+  assert.ok((await b.call({ action: 'read' })).ok);
+  assert.equal(zoho.signIns, 2, 'b picked up the token a just got');
+
+  clock += 2 * 3600_000; // tokens have run out
+  zoho.refuseSignIns = true;
+  await assert.rejects(a.call({ action: 'read' }), /refusing new sign-ins/);
+  await assert.rejects(c.call({ action: 'read' }), /refusing new sign-ins/);
+  assert.equal(zoho.signIns, 3, 'after one refusal, the other copies wait instead of asking Zoho again');
+
+  const broken = createZohoSheet(FAKE_SETTINGS, { fetch: zoho.fetch, now, sharedCache: { get: async () => { throw new Error('cache down'); }, set: async () => { throw new Error('cache down'); } } });
+  zoho.refuseSignIns = false;
+  clock += 61_000;
+  assert.ok((await broken.call({ action: 'read' })).ok, 'a broken cache never stops the app');
+});
+
 test('calls are spaced out so Zoho’s per-minute limit is never hit', async () => {
   let clock = 0;
   const now = () => clock;
